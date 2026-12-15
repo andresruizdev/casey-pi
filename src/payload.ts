@@ -107,11 +107,16 @@ export function buildEvent(input: BuildEventInput): CaseyEvent {
 const PATH_OR_URL =
   /(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*|(?<![\w.~-])(?:~\/|(?:\.{1,2}\/)+)[\w.@+\/-]*|(?<![\w.~-])\/(?:[\w.@+-]+\/)+[\w.@+-]*/g;
 
-// Hide a ./ ../ run from its first "../" segment (and the ./ ../ segments right before it).
-// Linear: one search plus a backwards walk over segments already matched.
+// Hide a ./ ../ run from its first "../" segment (and the ./ ../ segments right before it),
+// and anything after a doubled slash, which starts an absolute path ("./build//home/x").
+// Linear: two searches plus a backwards walk over segments already matched.
 function hideRelative(m: string): string {
-  let i = m.search(/(?<![^/])\.\.\//);
-  if (i < 0) return m;
+  const doubled = m.indexOf("//");
+  const head = doubled < 0 ? m : m.slice(0, doubled + 1);
+  const tail = doubled < 0 ? "" : "[path]";
+  let i = head.search(/(?<![^/])\.\.\//);
+  if (i < 0) return head + tail;
+  m = head;
   for (;;) {
     if (i >= 3 && m.startsWith("../", i - 3) && (i === 3 || m[i - 4] === "/")) i -= 3;
     else if (i >= 2 && m.startsWith("./", i - 2) && (i === 2 || m[i - 3] === "/")) i -= 2;
