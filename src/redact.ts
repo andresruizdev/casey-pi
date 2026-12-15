@@ -50,17 +50,32 @@ const RULES: Rule[] = [
       /^([^\S\r\n\u2028\u2029]*(?:[-*>][^\S\r\n\u2028\u2029]+)*(?:export[^\S\r\n\u2028\u2029]+)?[A-Z][A-Z0-9_]*=)\S.*$/gm,
     replace: `$1${REDACTED}`,
   },
-  // Sensitive key/value pairs in any case, with "=" or ":" and optional spaces.
-  // The regex only takes a whole key token (lookbehind: one attempt per token, so linear);
-  // whether the key is sensitive is decided afterwards by SENSITIVE_KEY. Searching for the
-  // keyword inside the regex backtracked through every occurrence (quadratic on "tokentoken...").
-  // An optional Bearer/Basic scheme word is kept.
-  {
-    pattern:
-      /(?<![\w.-])([\w.-]+(?: key)?)(["']?[ \t]*[=:][ \t]*(?:(?:bearer|basic)[ \t]+)?)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/gi,
-    replace: (match, key, sep) => (SENSITIVE_KEY.test(key) ? `${key}${sep}${REDACTED}` : match),
-  },
 ];
+
+// Sensitive key/value pairs in any case, with "=" or ":" and optional spaces. An optional
+// Bearer/Basic scheme word is kept. Two steps keep it linear and stop a non-sensitive pair from
+// swallowing a sensitive one that follows ("user=bob&password=x", "?access_token=x", "note:password=x"):
+//  1. PAIR_KEY matches only a key token plus separator (lookbehind: one attempt per token);
+//     whether the key is sensitive is decided with SENSITIVE_KEY, not inside the regex;
+//  2. only for a sensitive key is the value consumed (PAIR_VALUE, sticky). A non-sensitive key
+//     leaves its value in the text, so scanning resumes right after the separator.
+const PAIR_KEY = /(?<![\w.-])([\w.-]+(?: key)?)(["']?[ \t]*[=:][ \t]*(?:(?:bearer|basic)[ \t]+)?)/gi;
+const PAIR_VALUE = /"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+/y;
+
+function redactPairs(text: string): string {
+  let out = "";
+  let last = 0;
+  PAIR_KEY.lastIndex = 0;
+  for (let m = PAIR_KEY.exec(text); m; m = PAIR_KEY.exec(text)) {
+    if (!SENSITIVE_KEY.test(m[1] ?? "")) continue;
+    PAIR_VALUE.lastIndex = PAIR_KEY.lastIndex;
+    if (!PAIR_VALUE.exec(text)) continue;
+    out += `${text.slice(last, m.index)}${m[1]}${m[2]}${REDACTED}`;
+    last = PAIR_VALUE.lastIndex;
+    PAIR_KEY.lastIndex = last;
+  }
+  return out + text.slice(last);
+}
 
 export function redact(text: string): string {
   let out = text;
@@ -70,5 +85,5 @@ export function redact(text: string): string {
         ? out.replace(rule.pattern, rule.replace)
         : out.replace(rule.pattern, rule.replace as (substring: string, ...args: string[]) => string);
   }
-  return out;
+  return redactPairs(out);
 }

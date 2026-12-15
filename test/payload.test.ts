@@ -201,3 +201,31 @@ test("S23 session.title is redacted and path-hidden", () => {
   assert.equal(event.session.title, `fix [path] with ${REDACTED} in /work/project/a`);
   assert.equal(event.session.cwd, "/work/project");
 });
+
+test("path hiding is linear on runs of ./ (JD-A-001)", () => {
+  const evil = "./".repeat(100_000);
+  const t = Date.now();
+  const e = buildEvent({
+    id: "b7f1c2e4-5d7a-4a58-9a4e-0e3c1c2f8a11",
+    ts: "2026-12-12T19:30:00.000Z",
+    seq: 1,
+    host: "h",
+    type: "session.settled",
+    session: { ...session, title: evil },
+    prompt: { kind: "input", title: evil },
+  } as never);
+  assert.ok(Date.now() - t < 100, "buildEvent");
+  assert.ok(e.session.title.length > 0);
+  const t2 = Date.now();
+  makeExcerpt("./".repeat(7000), { enabled: true, redact: true, maxChars: 300 }, "/work/project");
+  assert.ok(Date.now() - t2 < 100, "makeExcerpt");
+});
+
+test("relative paths with ../ are still hidden", () => {
+  const ex = (s: string) => makeExcerpt(s, { enabled: true, redact: true, maxChars: 300 }, "/work/project");
+  assert.equal(ex("see ../../etc/passwd now"), "see [path] now");
+  assert.equal(ex("see ~/x/y now"), "see [path] now");
+  assert.equal(ex("see ./a/b now"), "see ./a/b now");
+  assert.equal(ex("see ./a/../b now"), "see ./a/[path] now");
+  assert.equal(ex("see ././../b now"), "see [path] now");
+});
