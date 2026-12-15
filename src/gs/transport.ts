@@ -92,7 +92,7 @@ export function createTransport(options: TransportOptions): Transport {
         "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
         ...portArgs(),
         ...(options.identityFile !== undefined ? ["-i", options.identityFile] : []),
-        "-o", "ControlMaster=auto", "-o", `ControlPath=${controlPath()}`, "-o", "ControlPersist=no",
+        "-o", "ControlMaster=auto", "-o", `ControlPath=${controlPath()}`, "-o", "ControlPersist=60",
         host, "gentle-shell-server", ...serverArgs,
       ],
     };

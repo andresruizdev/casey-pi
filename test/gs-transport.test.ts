@@ -34,7 +34,7 @@ test("ssh command line has the exact hardened option order and no sh -c", () => 
   assert.deepEqual(args, [
     "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
     "-p", "443", "-i", "/k/id",
-    "-o", "ControlMaster=auto", "-o", controlPath, "-o", "ControlPersist=no",
+    "-o", "ControlMaster=auto", "-o", controlPath, "-o", "ControlPersist=60",
     "box", "gentle-shell-server", "rpc", "ab12",
   ]);
   assert.ok(!args.includes("sh") && !args.includes("-c"));
