@@ -260,3 +260,9 @@ test("S8 an absolute secretFile is used as is", () => {
   const r = loadConfig({ agentDir: agentDir({ webhookUrl: "https://h.example.test/", secretFile: secretFile("abs") }), env: {} });
   assert.equal(r.secret, "abs");
 });
+
+test("an invalid dryRun fails closed to true (no network traffic)", () => {
+  const r = loadConfig({ agentDir: agentDir({ dryRun: "true", webhookUrl: "https://h.example.test/" }), env: { CASEY_WEBHOOK_SECRET: "s" } });
+  assert.equal(r.config.dryRun, true);
+  assert.ok(r.issues.some((i) => i.includes("dryRun")));
+});

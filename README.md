@@ -83,7 +83,7 @@ All fields are optional. Invalid values fall back to the default and are reporte
 
 Invalid values are reported in `casey.log` and never make Casey send more than intended:
 
-- A switch that is not a JSON boolean (for example `"false"` as a string) **fails closed**: `enabled`, `excerpt.enabled` and `events.*` become `false`, `excerpt.redact` becomes `true`.
+- A switch that is not a JSON boolean (for example `"false"` as a string) **fails closed**: `enabled`, `excerpt.enabled` and `events.*` become `false`, `excerpt.redact` and `dryRun` become `true`.
 - Numbers have upper bounds; a value outside its range falls back to the default: `timeoutMs` ≤ 60000, `debounceSeconds` ≤ 3600, `excerpt.maxChars` ≤ 2000, `outbox.maxItems` ≤ 10000, `rateLimit.*` ≤ 1000, `retry.maxAttempts` ≤ 100, `retry.baseMs` and `retry.maxMs` ≤ 3600000 (a `baseMs` above `maxMs` is reduced to `maxMs`).
 
 Tip: start with `"dryRun": true` (or `CASEY_DRY_RUN=1`) and inspect `<agentDir>/casey/casey.log`.
@@ -199,7 +199,7 @@ export function accept(key, headers, rawBody) {
 
 **Limitation (v0.1):** the outbox of a session that is never resumed is not re-sent by other sessions.
 
-**Retention:** when a session starts, Casey deletes the empty outbox files of other sessions and the `state/` files untouched for 30 days whose outbox is empty. A non-empty outbox is never deleted. The sweep looks at most at 1000 entries per directory and never blocks the session.
+**Retention:** when a session starts, Casey deletes the empty outbox files of other sessions that were not modified in the last hour, and the `state/` files untouched for 30 days whose outbox is empty. A non-empty outbox is never deleted. The sweep looks at most at 1000 entries per directory and never blocks the session.
 
 ## Files written
 

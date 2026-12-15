@@ -1,7 +1,8 @@
 /**
  * Best-effort cleanup of per-session files (S11). Runs on session_start and
  * never throws: it removes only
- *  - empty outbox files of other sessions, and
+ *  - empty outbox files of other sessions untouched for an hour (a live session
+ *    persists often, so a recent mtime means it may write again), and
  *  - state files untouched for 30 days whose outbox is empty or missing.
  * A non-empty outbox is never deleted. At most `maxFiles` entries are
  * examined per directory so a huge directory cannot delay the session.
@@ -12,6 +13,7 @@ import { safeName } from "./state.ts";
 
 export const STATE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_SCANNED_FILES = 1000;
+export const OUTBOX_MIN_IDLE_MS = 60 * 60 * 1000;
 const OUTBOX_SUFFIX = ".jsonl";
 const STATE_SUFFIX = ".json";
 
@@ -84,6 +86,11 @@ export function sweepRetention(opts: RetentionOptions): { removed: number } {
     for (const name of list(outboxDir, OUTBOX_SUFFIX, limit)) {
       if (name === `${keep}${OUTBOX_SUFFIX}`) continue;
       const file = join(outboxDir, name);
+      try {
+        if (now - statSync(file).mtimeMs < OUTBOX_MIN_IDLE_MS) continue;
+      } catch {
+        continue;
+      }
       if (outboxIsEmpty(file) === true && remove(file)) removed += 1;
     }
 

@@ -169,7 +169,8 @@ export function loadConfig(opts: { agentDir: string; env?: Env }): LoadedConfig 
     }),
     outbox: group(raw.outbox, DEFAULTS.outbox, "outbox", issues, 1, { maxItems: MAX.maxItems }),
     timeoutMs: num(raw.timeoutMs, DEFAULTS.timeoutMs, "timeoutMs", issues, 1, MAX.timeoutMs),
-    dryRun: bool(raw.dryRun, DEFAULTS.dryRun, "dryRun", issues, false),
+    // An invalid dryRun fails closed to true: never send real traffic by mistake.
+    dryRun: bool(raw.dryRun, DEFAULTS.dryRun, "dryRun", issues, true),
   };
   if (config.retry.baseMs > config.retry.maxMs) {
     issues.push(`retry.baseMs must not exceed retry.maxMs; using ${config.retry.maxMs}`);
