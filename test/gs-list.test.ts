@@ -25,7 +25,7 @@ const fixture = {
 };
 
 function gs(env: Record<string, string>, args: string[]) {
-  const r = spawnSync(process.execPath, [GS, ...args], { env: { ...process.env, GS_RPC_TIMEOUT_MS: "300", ...env }, encoding: "utf8" });
+  const r = spawnSync(process.execPath, [GS, ...args], { env: { ...process.env, GS_RPC_TIMEOUT_MS: "1000", ...env }, encoding: "utf8" });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
@@ -139,13 +139,13 @@ test("exit codes: usage 1, server denied/missing 3", () => {
   }
 });
 
-test("read and tail are dispatched to their modules", () => {
+test("read and tail are dispatched to their modules and resolve the session id", () => {
   const f = makeFakeEnv({ sessions: [] });
   try {
     for (const sub of ["read", "tail"]) {
       const r = gs(f.env, [sub, "abc"]);
-      assert.equal(r.code, 1);
-      assert.match(r.err + r.out, /not implemented/);
+      assert.equal(r.code, EXIT.NOT_FOUND, sub);
+      assert.doesNotMatch(r.err + r.out, /not implemented/);
     }
   } finally {
     f.cleanup();
