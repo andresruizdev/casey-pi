@@ -10,9 +10,18 @@ export function safeName(sessionId: string): string {
   return sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || "unknown";
 }
 
+interface SessionState {
+  seq: number;
+  turns: number;
+}
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
 export class SeqStore {
   private readonly dir: string;
-  private cache = new Map<string, number>();
+  private cache = new Map<string, SessionState>();
 
   constructor(dir: string) {
     this.dir = dir;
@@ -22,26 +31,48 @@ export class SeqStore {
     return join(this.dir, `${safeName(sessionId)}.json`);
   }
 
-  private read(sessionId: string): number {
+  /** Reads `{seq, turns}`; files written before `turns` existed (`{seq}`) load with turns 0. */
+  private state(sessionId: string): SessionState {
+    let state = this.cache.get(sessionId);
+    if (!state) {
+      try {
+        const raw = JSON.parse(readFileSync(this.file(sessionId), "utf8")) as { seq?: unknown; turns?: unknown };
+        state = { seq: count(raw?.seq), turns: count(raw?.turns) };
+      } catch {
+        state = { seq: 0, turns: 0 };
+      }
+      this.cache.set(sessionId, state);
+    }
+    return state;
+  }
+
+  private save(sessionId: string, state: SessionState): void {
     try {
-      const seq = (JSON.parse(readFileSync(this.file(sessionId), "utf8")) as { seq?: unknown }).seq;
-      return typeof seq === "number" && Number.isInteger(seq) && seq >= 0 ? seq : 0;
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      const tmp = `${this.file(sessionId)}.tmp`;
+      writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
+      renameSync(tmp, this.file(sessionId));
     } catch {
-      return 0;
+      // Persistence is best effort; the in-memory counters still grow.
     }
   }
 
   next(sessionId: string): number {
-    const seq = (this.cache.get(sessionId) ?? this.read(sessionId)) + 1;
-    this.cache.set(sessionId, seq);
-    try {
-      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-      const tmp = `${this.file(sessionId)}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ seq }), { mode: 0o600 });
-      renameSync(tmp, this.file(sessionId));
-    } catch {
-      // Persistence is best effort; the in-memory counter still grows.
-    }
-    return seq;
+    const state = this.state(sessionId);
+    state.seq += 1;
+    this.save(sessionId, state);
+    return state.seq;
+  }
+
+  turns(sessionId: string): number {
+    return this.state(sessionId).turns;
+  }
+
+  /** Counts one more agent run in the session and returns the new total. */
+  addTurn(sessionId: string): number {
+    const state = this.state(sessionId);
+    state.turns += 1;
+    this.save(sessionId, state);
+    return state.turns;
   }
 }

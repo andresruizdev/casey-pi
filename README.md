@@ -177,11 +177,15 @@ export function accept(key, headers, rawBody) {
 ## Delivery guarantees
 
 - Events go to a per-session outbox on disk (`<agentDir>/casey/outbox/<session>.jsonl`) before sending, so they survive an agent restart. Resuming a session re-sends what is left.
-- A single background worker sends in order, with a 5 s timeout by default. It never blocks the agent, and handler errors are caught and logged.
+- A single background worker sends with a 5 s timeout by default. It never blocks the agent, and handler errors are caught and logged. Within a session, events go out in enqueue order: a later event is never sent while an earlier one of the same session is waiting for a retry.
 - Retries use exponential backoff (1 s up to 60 s) on network errors, timeouts, `408`, `429` and `5xx`. After `retry.maxAttempts` a warning is logged and the event stays queued, retried at the maximum delay.
 - `2xx` removes the event. Other `4xx` and any `3xx` (redirects are not followed) count as rejected: the event is dropped and logged.
 - When the outbox exceeds `outbox.maxItems`, the oldest events are dropped and logged.
 - On shutdown, pending debounced events are enqueued and delivery gets at most 1 s.
+- Only first attempts use the rate limit (`rateLimit`); retries never consume slots, and rate-limited events wait in the outbox (deferred together, one write).
+- When a newer event of a session is enqueued, its unsent `session.waiting` events are superseded: removed from the outbox and logged, so stale "waiting" alerts do not pile up.
+- A new agent run cancels a pending debounced `session.settled`; `turns` and the excerpt are captured when the settle is scheduled, and `turns` is kept per session across restarts.
+- When the sender stops (shutdown or reload) it finishes the current attempt, aborts any in-flight request (also one started before the 1 s flush) and sends nothing more. Invalid outbox lines are skipped and logged, and an unexpected worker error backs off instead of retrying at once.
 
 **Limitation (v0.1):** the outbox of a session that is never resumed is not re-sent by other sessions.
 

@@ -30,7 +30,6 @@ export interface CaseyDeps {
 
 interface Run {
   sender: Sender;
-  turns: number;
   outcome: Outcome | null;
   text: string | null;
   error: string | null;
@@ -84,7 +83,7 @@ export function createCasey(deps: CaseyDeps) {
   function run(sessionId: string): Run {
     let r = runs.get(sessionId);
     if (!r) {
-      r = { sender: makeSender(sessionId), turns: 0, outcome: null, text: null, error: null };
+      r = { sender: makeSender(sessionId), outcome: null, text: null, error: null };
       r.sender.start();
       runs.set(sessionId, r);
     }
@@ -105,7 +104,7 @@ export function createCasey(deps: CaseyDeps) {
     ctx: CaseyContext,
     type: EventType,
     state: SessionState,
-    extra: { outcome?: Outcome; excerpt?: string | null; prompt?: { kind: string; title: string } } = {},
+    extra: { turns?: number; outcome?: Outcome; excerpt?: string | null; prompt?: { kind: string; title: string } } = {},
   ): void {
     const session = sessionInfo(ctx);
     const r = run(session.piId);
@@ -115,8 +114,8 @@ export function createCasey(deps: CaseyDeps) {
       type,
       session,
       state,
-      turns: r.turns,
       ...extra,
+      turns: extra.turns ?? seqs.turns(session.piId),
     });
     r.sender.enqueue(event);
   }
@@ -145,6 +144,16 @@ export function createCasey(deps: CaseyDeps) {
       undefined,
     ),
 
+    /** A new run started: a pending debounced settled would report a stale "idle". */
+    agentStart: guard(
+      "agent_start",
+      (_event: unknown, ctx: CaseyContext) => {
+        if (!active) return;
+        debouncer.cancel(ctx.sessionManager.getSessionId());
+      },
+      undefined,
+    ),
+
     agentEnd: guard(
       "agent_end",
       (event: { messages: unknown }, ctx: CaseyContext) => {
@@ -164,7 +173,7 @@ export function createCasey(deps: CaseyDeps) {
       (event: { outcome: Outcome }, ctx: CaseyContext): undefined => {
         if (!active) return undefined;
         const r = run(ctx.sessionManager.getSessionId());
-        r.turns += 1;
+        seqs.addTurn(ctx.sessionManager.getSessionId());
         r.outcome = event.outcome;
         return undefined;
       },
@@ -196,9 +205,10 @@ export function createCasey(deps: CaseyDeps) {
         }
         if (!config.events.settled) return;
         const excerpt = makeExcerpt(text, config.excerpt, ctx.cwd);
+        const turns = seqs.turns(sessionId);
         debouncer.schedule(sessionId, config.debounceSeconds * 1000, () => {
           try {
-            emit(ctx, "session.settled", "idle", { outcome, excerpt });
+            emit(ctx, "session.settled", "idle", { outcome, excerpt, turns });
           } catch (err) {
             log.error("settled emit failed", { error: (err as Error).message });
           }

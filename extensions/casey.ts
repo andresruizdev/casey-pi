@@ -20,6 +20,7 @@ export default function casey(pi: ExtensionAPI): void {
   const handlers = createCasey({ loaded, baseDir, log });
 
   pi.on("session_start", (event, ctx) => handlers.sessionStart(event, ctx));
+  pi.on("agent_start", (event, ctx) => handlers.agentStart(event, ctx));
   pi.on("agent_end", (event, ctx) => handlers.agentEnd(event, ctx));
   pi.on("agent_before_settle", (event, ctx) => handlers.agentBeforeSettle(event, ctx));
   pi.on("agent_settled", (event, ctx) => handlers.agentSettled(event, ctx));

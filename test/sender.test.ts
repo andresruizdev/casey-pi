@@ -290,3 +290,165 @@ test("flush tries due events within the time budget and never rejects", async ()
   assert.ok(performance.now() - start < 400);
   assert.equal(sender.pending, 1, "unsent event stays in the outbox");
 });
+
+// --- robustness batch (S16-S19) ----------------------------------------------
+
+const idOf = (c: Call) => (c.init.headers as Record<string, string>)["X-Casey-Event-Id"];
+
+test("S16: a later event of a session is never sent while an earlier one waits for a retry", async () => {
+  const f = fakeFetch([500, 200]);
+  const sender = createSender({
+    config: config({ retry: { maxAttempts: 5, baseMs: 40, maxMs: 40 } }),
+    secret: SECRET,
+    dir: tmp(),
+    log: memoryLog(),
+    fetch: f.fn,
+  });
+  const [a, b] = [event(1), event(2)];
+  sender.enqueue(a);
+  await until(() => f.calls.length >= 1);
+  sender.enqueue(b);
+  await until(() => sender.pending === 0);
+  assert.deepEqual(f.calls.map(idOf), [a.id, a.id, b.id]);
+  sender.stop();
+});
+
+test("S17: Outbox.load skips and logs lines that are not valid items", () => {
+  const d = tmp();
+  const file = join(d, "outbox.jsonl");
+  const ok = { event: event(1), attempts: 2 };
+  const noId = { event: { ...event(2), id: undefined }, attempts: 0, nextAt: 0 };
+  const noPi = { event: { ...event(3), session: {} }, attempts: 0, nextAt: 0 };
+  const badAttempts = { event: event(4), attempts: "x", nextAt: 0 };
+  const nanAttempts = { event: event(5), attempts: null, nextAt: 0 };
+  writeFileSync(file, [ok, noId, noPi, badAttempts, nanAttempts, null, 7].map((x) => JSON.stringify(x)).join("\n") + "\n");
+  const log = memoryLog();
+  const box = new Outbox(file, 10, log);
+  assert.deepEqual(box.items.map((i) => i.event.seq), [1]);
+  assert.equal(box.items[0]!.nextAt, 0);
+  assert.equal(log.lines.filter((l) => l.msg.startsWith("outbox line skipped")).length, 6);
+});
+
+test("S17: an unexpected error in the worker loop backs off instead of spinning", async () => {
+  const f = fakeFetch([500]);
+  const log = memoryLog();
+  const warn = log.warn;
+  log.warn = (msg, fields) => {
+    if (msg === "delivery failed") throw new Error("log exploded");
+    warn(msg, fields);
+  };
+  const sender = createSender({
+    config: config({
+      retry: { maxAttempts: 5, baseMs: 100, maxMs: 100 },
+      rateLimit: { perMinute: 100000, perSessionPerMinute: 100000 },
+    }),
+    secret: SECRET,
+    dir: tmp(),
+    log,
+    fetch: f.fn,
+  });
+  sender.enqueue(event(1));
+  await sleep(250);
+  assert.ok(f.calls.length >= 1 && f.calls.length <= 4, `calls: ${f.calls.length}`);
+  assert.ok(log.lines.some((l) => l.msg === "sender loop failed"));
+  sender.stop();
+});
+
+test("S18: retries do not consume rate-limit slots", async () => {
+  const f = fakeFetch([500, 500, 200]);
+  const sender = createSender({
+    config: config({ rateLimit: { perMinute: 1, perSessionPerMinute: 1 } }),
+    secret: SECRET,
+    dir: tmp(),
+    log: memoryLog(),
+    fetch: f.fn,
+  });
+  sender.enqueue(event(1));
+  await until(() => sender.pending === 0);
+  assert.equal(f.calls.length, 3);
+  sender.stop();
+});
+
+test("S18: a newer event supersedes unsent session.waiting events of the same session", () => {
+  const log = memoryLog();
+  const sender = createSender({ config: config(), secret: SECRET, dir: tmp(), log, fetch: fakeFetch([200]).fn });
+  sender.stop();
+  const waiting = (seq: number, piId: string) =>
+    buildEvent({
+      seq,
+      host: "h",
+      type: "session.waiting",
+      session: { piId, file: null, title: "t", cwd: "/w" },
+      state: "waiting",
+      prompt: { kind: "confirm", title: "ok?" },
+    });
+  sender.enqueue(waiting(1, "s1"));
+  sender.enqueue(waiting(2, "other"));
+  assert.equal(sender.pending, 2);
+  sender.enqueue(event(3, "s1"));
+  assert.equal(sender.pending, 2, "s1 waiting removed, other kept");
+  assert.ok(log.lines.some((l) => l.msg === "waiting event superseded"));
+});
+
+test("S19: stop() aborts a request started before a flush() replaced the controller", async () => {
+  let signal: AbortSignal | undefined;
+  const hang = (async (_u: string | URL | Request, init?: RequestInit) => {
+    signal = init?.signal ?? undefined;
+    return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+  }) as typeof fetch;
+  const sender = createSender({ config: config({ timeoutMs: 5000 }), secret: SECRET, dir: tmp(), log: memoryLog(), fetch: hang });
+  sender.enqueue(event(1));
+  await until(() => signal !== undefined);
+  await sender.flush(10);
+  assert.equal(signal!.aborted, false);
+  sender.stop();
+  assert.equal(signal!.aborted, true);
+});
+
+test("S19: a stopped sender sends nothing more, even after the current attempt succeeds", async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const slow = (async (_u: string | URL | Request, init?: RequestInit) => {
+    calls.push(JSON.parse(String(init?.body)).id);
+    await gate;
+    return new Response(null, { status: 200 });
+  }) as typeof fetch;
+  const sender = createSender({ config: config(), secret: SECRET, dir: tmp(), log: memoryLog(), fetch: slow });
+  sender.enqueue(event(1));
+  sender.enqueue(event(2));
+  await until(() => calls.length === 1);
+  sender.stop();
+  release();
+  await sleep(50);
+  assert.equal(calls.length, 1);
+  assert.equal(sender.pending, 1);
+});
+
+test("S19: rate-limited items are deferred in one pass with a single outbox write", async () => {
+  const proto = Outbox.prototype;
+  const original = proto.persist;
+  let writes = 0;
+  proto.persist = function (this: Outbox) {
+    writes += 1;
+    original.call(this);
+  };
+  try {
+    const f = fakeFetch([200]);
+    const sender = createSender({
+      config: config({ rateLimit: { perMinute: 1, perSessionPerMinute: 1 } }),
+      secret: SECRET,
+      dir: tmp(),
+      log: memoryLog(),
+      fetch: f.fn,
+    });
+    for (const [i, s] of ["a", "b", "c", "d"].entries()) sender.enqueue(event(i + 1, s));
+    await until(() => f.calls.length === 1 && sender.pending === 3);
+    await sleep(30);
+    // 4 adds + 1 removal after delivery + 1 deferral pass
+    assert.equal(writes, 6);
+    sender.stop();
+  } finally {
+    proto.persist = original;
+  }
+});

@@ -85,6 +85,18 @@ export interface OutboxItem {
   nextAt: number;
 }
 
+function validItem(value: unknown): value is OutboxItem {
+  const item = value as { event?: { id?: unknown; session?: { piId?: unknown } }; attempts?: unknown } | null;
+  return (
+    typeof item === "object" &&
+    item !== null &&
+    typeof item.event?.id === "string" &&
+    typeof item.event.session?.piId === "string" &&
+    typeof item.attempts === "number" &&
+    Number.isFinite(item.attempts)
+  );
+}
+
 /** Small persistent queue (JSON lines, rewritten atomically on every change). */
 export class Outbox {
   items: OutboxItem[] = [];
@@ -108,13 +120,19 @@ export class Outbox {
     }
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
+      let parsed: unknown;
       try {
-        const item = JSON.parse(line) as OutboxItem;
-        // A new process retries at once: backoff timestamps from a previous run are stale.
-        if (item?.event?.id) this.items.push({ ...item, nextAt: 0 });
+        parsed = JSON.parse(line);
       } catch {
         this.log.warn("outbox line skipped (corrupt)");
+        continue;
       }
+      if (!validItem(parsed)) {
+        this.log.warn("outbox line skipped (invalid item)");
+        continue;
+      }
+      // A new process retries at once: backoff timestamps from a previous run are stale.
+      this.items.push({ ...parsed, nextAt: 0 });
     }
     this.items = this.items.slice(-this.maxItems);
   }
@@ -138,6 +156,18 @@ export class Outbox {
       this.log.warn("outbox full, dropped oldest event", { id: dropped?.event.id, type: dropped?.event.type });
     }
     this.persist();
+  }
+
+  /** Removes unsent `session.waiting` events of a session; returns how many were removed. */
+  supersedeWaiting(sessionId: string, keepId: string): number {
+    const stale = this.items.filter(
+      (i) => i.event.id !== keepId && i.event.type === "session.waiting" && i.event.session.piId === sessionId && i.attempts === 0,
+    );
+    if (stale.length === 0) return 0;
+    this.items = this.items.filter((i) => !stale.includes(i));
+    this.persist();
+    for (const i of stale) this.log.info("waiting event superseded", { id: i.event.id, seq: i.event.seq });
+    return stale.length;
   }
 
   remove(id: string): void {
@@ -183,7 +213,13 @@ export function createSender(opts: SenderOptions): Sender {
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<void> | undefined;
-  let abort = new AbortController();
+  /** Controllers of in-flight requests; stop() aborts all of them. */
+  const live = new Set<AbortController>();
+  let backoffUntil = 0;
+
+  function abortAll(): void {
+    for (const c of live) c.abort();
+  }
 
   async function attempt(item: OutboxItem): Promise<AttemptResult> {
     const body = JSON.stringify(item.event);
@@ -192,13 +228,15 @@ export function createSender(opts: SenderOptions): Sender {
       return "delivered";
     }
     if (!config.webhookUrl || !secret) return "retry";
+    const controller = new AbortController();
+    live.add(controller);
     try {
       const res = await doFetch(config.webhookUrl, {
         method: "POST",
         headers: signedHeaders(secret, item.event.id, body, now()),
         body,
         redirect: "manual",
-        signal: AbortSignal.any([AbortSignal.timeout(config.timeoutMs), abort.signal]),
+        signal: AbortSignal.any([AbortSignal.timeout(config.timeoutMs), controller.signal]),
       });
       if (res.status >= 200 && res.status < 300) return "delivered";
       if (retryable(res.status)) {
@@ -210,28 +248,52 @@ export function createSender(opts: SenderOptions): Sender {
     } catch (err) {
       log.warn("delivery failed", { id: item.event.id, error: (err as Error).name, attempt: item.attempts + 1 });
       return "retry";
+    } finally {
+      live.delete(controller);
     }
+  }
+
+  /** Items eligible for sending: the oldest item of each session (per-session FIFO). */
+  function heads(): OutboxItem[] {
+    const seen = new Set<string>();
+    const out: OutboxItem[] = [];
+    for (const i of outbox.items) {
+      const id = i.event.session.piId;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(i);
+    }
+    return out;
   }
 
   function schedule(): void {
     if (stopped || outbox.items.length === 0) return;
-    const next = Math.min(...outbox.items.map((i) => i.nextAt));
+    const next = Math.max(backoffUntil, Math.min(...heads().map((i) => i.nextAt)));
     clearTimeout(timer);
     timer = setTimeout(() => void drain(), Math.max(0, next - now()));
     timer.unref?.();
   }
 
   async function work(): Promise<void> {
-    for (;;) {
-      const item = outbox.items.find((i) => i.nextAt <= now());
-      if (!item) break;
-
-      const wait = limiter.acquire(item.event.session.piId, now());
-      if (wait > 0) {
-        item.nextAt = now() + wait;
-        outbox.persist();
-        continue;
+    while (!stopped) {
+      // One pass: pick the first sendable head, deferring rate-limited first attempts together.
+      let item: OutboxItem | undefined;
+      let deferred = false;
+      for (const head of heads()) {
+        if (head.nextAt > now()) continue;
+        if (head.attempts === 0) {
+          const wait = limiter.acquire(head.event.session.piId, now());
+          if (wait > 0) {
+            head.nextAt = now() + wait;
+            deferred = true;
+            continue;
+          }
+        }
+        item = head;
+        break;
       }
+      if (deferred) outbox.persist();
+      if (!item) break;
 
       const result = await attempt(item);
       if (result === "retry") {
@@ -241,7 +303,6 @@ export function createSender(opts: SenderOptions): Sender {
           log.warn("max attempts reached; event stays in the outbox", { id: item.event.id });
         }
         outbox.persist();
-        if (stopped) break;
         continue;
       }
       if (result === "delivered" && !config.dryRun) {
@@ -254,7 +315,14 @@ export function createSender(opts: SenderOptions): Sender {
   function drain(): Promise<void> {
     if (running) return running;
     running = work()
-      .catch((err: unknown) => log.error("sender loop failed", { error: (err as Error).message }))
+      .catch((err: unknown) => {
+        backoffUntil = now() + Math.max(1, config.retry.baseMs);
+        try {
+          log.error("sender loop failed", { error: (err as Error).message });
+        } catch {
+          // logging must never break the loop
+        }
+      })
       .finally(() => {
         running = undefined;
         schedule();
@@ -266,6 +334,7 @@ export function createSender(opts: SenderOptions): Sender {
     enqueue(event) {
       try {
         outbox.add(event, now());
+        outbox.supersedeWaiting(event.session.piId, event.id);
         if (!stopped) void drain();
       } catch (err) {
         log.error("enqueue failed", { error: (err as Error).message });
@@ -273,18 +342,17 @@ export function createSender(opts: SenderOptions): Sender {
     },
     start() {
       stopped = false;
-      abort = new AbortController();
       void drain();
     },
     stop() {
       stopped = true;
       clearTimeout(timer);
-      abort.abort();
+      abortAll();
     },
     async flush(budgetMs) {
       const wasStopped = stopped;
       stopped = false;
-      abort = new AbortController();
+      backoffUntil = 0;
       let budget: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
@@ -300,7 +368,7 @@ export function createSender(opts: SenderOptions): Sender {
         stopped = wasStopped;
         if (stopped) {
           clearTimeout(timer);
-          abort.abort();
+          abortAll();
         }
       }
     },

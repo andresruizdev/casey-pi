@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, type CaseyConfig, type LoadedConfig } from "../src/config.ts";
@@ -247,4 +247,63 @@ test("each session gets its own sender (separate outbox)", () => {
     ctx({ sessionManager: { getSessionId: () => "sess-2", getSessionFile: () => undefined, getSessionName: () => undefined } }),
   );
   assert.deepEqual(sender.sessionIds, ["sess-1", "sess-2"]);
+});
+
+// --- robustness batch (S15, S20) ----------------------------------------------
+
+test("S15: agent_start cancels the pending debounced settled", async () => {
+  const { casey, sender } = setup();
+  const c = ctx();
+  casey.sessionStart({ reason: "startup" }, c);
+  await settle(casey, c, "completed", assistant("first run"));
+  assert.equal(casey.agentStart({}, c), undefined);
+  await sleep(100);
+  assert.equal(sender.sent.length, 0, "no stale settled while the agent works");
+  await settle(casey, c, "completed", assistant("second run"));
+  await sleep(100);
+  assert.equal(sender.sent.length, 1);
+  assert.equal(sender.sent[0]!.excerpt, "second run");
+});
+
+test("S15: agent_start never throws, even when the plugin is inactive", () => {
+  const { casey } = setup({}, { sendable: false });
+  assert.doesNotThrow(() => casey.agentStart({}, ctx()));
+  assert.doesNotThrow(() => casey.agentStart({}, {} as CaseyContext));
+});
+
+test("S15: turns are snapshotted when the settle is scheduled, not when it fires", async () => {
+  const { casey, sender } = setup();
+  const c = ctx();
+  await settle(casey, c, "completed", assistant("one"));
+  casey.agentBeforeSettle({ outcome: "completed" }, c);
+  await sleep(100);
+  assert.equal(sender.sent.length, 1);
+  assert.equal(sender.sent[0]!.turns, 1);
+});
+
+test("S20: turns persist per session next to seq and keep growing across restarts", async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), "casey-plugin-"));
+  const first = setup({}, { baseDir });
+  const c = ctx();
+  await settle(first.casey, c, "completed", assistant("a"));
+  await settle(first.casey, c, "completed", assistant("b"));
+  await sleep(100);
+  assert.equal(first.sender.sent[0]!.turns, 2);
+
+  const second = setup({}, { baseDir });
+  await settle(second.casey, c, "completed", assistant("c"));
+  await sleep(100);
+  assert.equal(second.sender.sent[0]!.turns, 3);
+  assert.equal(second.sender.sent[0]!.seq, 2);
+});
+
+test("S20: an existing {seq} state file still loads (turns start at 0)", async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), "casey-plugin-"));
+  mkdirSync(join(baseDir, "state"), { recursive: true });
+  writeFileSync(join(baseDir, "state", "sess-1.json"), JSON.stringify({ seq: 7 }));
+  const { casey, sender } = setup({}, { baseDir });
+  await settle(casey, ctx(), "completed", assistant("x"));
+  await sleep(100);
+  assert.equal(sender.sent[0]!.seq, 8);
+  assert.equal(sender.sent[0]!.turns, 1);
 });
