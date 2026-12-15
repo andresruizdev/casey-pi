@@ -68,19 +68,26 @@ function argsSummary(args: unknown): string {
     .join(" ");
 }
 
+/**
+ * Turns carry already-redacted text: every clip happens later, and clipping
+ * raw text could cut a secret into a fragment no redaction rule recognizes.
+ */
 function toTurns(messages: unknown[], full: boolean): Turn[] {
   const turns: Turn[] = [];
   for (const m of messages as any[]) {
     if (!m || typeof m !== "object") continue;
-    if (m.role === "user") turns.push({ role: "user", text: textOf(m.content) });
+    if (m.role === "user") turns.push({ role: "user", text: redact(textOf(m.content)) });
     else if (m.role === "assistant") {
       const parts: any[] = Array.isArray(m.content) ? m.content : [];
       const toolCalls = parts
         .filter((p) => p && p.type === "toolCall")
-        .map((p) => ({ name: String(p.name ?? "?"), summary: full ? argsSummary(p.arguments) : clip(oneLine(argsSummary(p.arguments)), SUMMARY_LIMIT) }));
-      turns.push({ role: "assistant", text: textOf(parts), ...(toolCalls.length ? { toolCalls } : {}) });
+        .map((p) => {
+          const summary = redact(argsSummary(p.arguments));
+          return { name: String(p.name ?? "?"), summary: full ? summary : clip(oneLine(summary), SUMMARY_LIMIT) };
+        });
+      turns.push({ role: "assistant", text: redact(textOf(parts)), ...(toolCalls.length ? { toolCalls } : {}) });
     } else if (m.role === "toolResult") {
-      turns.push({ role: "toolResult", toolName: String(m.toolName ?? "?"), isError: m.isError === true, text: textOf(m.content) });
+      turns.push({ role: "toolResult", toolName: String(m.toolName ?? "?"), isError: m.isError === true, text: redact(textOf(m.content)) });
     }
   }
   return turns;

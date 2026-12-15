@@ -52,6 +52,25 @@ function run(msgs: any[], args: string[]) {
   }
 }
 
+test("gs read redacts before clipping, so a secret cut by a limit never leaks partially", () => {
+  const TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const msgs: any[] = [
+    {
+      role: "assistant",
+      content: [
+        text(`${"x".repeat(990)} ${TOKEN}`),
+        { type: "toolCall", id: "t1", name: "bash", arguments: { command: `${"y".repeat(100)} ${TOKEN}` } },
+      ],
+    },
+    { role: "toolResult", toolCallId: "t1", toolName: "bash", isError: false, content: [text(`${"z".repeat(100)} ${TOKEN}`)] },
+  ];
+  const r = run(msgs, ["read", A]);
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(r.out, /ghp_/);
+  const j = run(msgs, ["read", A, "--json"]);
+  assert.doesNotMatch(j.out, /ghp_/);
+});
+
 test("gs read formats turns, summarizes tools, skips thinking, redacts", () => {
   const r = run(messages, ["read", A]);
   assert.equal(r.code, 0, r.err);
