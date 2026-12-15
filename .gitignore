@@ -1,0 +1,56 @@
+# Private planning document (contains sensitive deployment details)
+PLAN.md
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+secrets/
+*.secret
+*.secrets.json
+
+# Casey runtime config/state (real values, HMAC secret, event data)
+casey.json
+!examples/casey.json
+!casey.example.json
+secret
+*.outbox/
+outbox/
+outbox.jsonl
+casey*.log
+
+# Agent credentials
+auth.json
+.credentials.json
+
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.npm/
+*.tgz
+
+# Logs and runtime state
+*.log
+logs/
+npm-debug.log*
+.pi/sessions/
+*.sqlite
+*.db
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local agent tooling
+.atl/
