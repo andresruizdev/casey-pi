@@ -25,8 +25,9 @@ test("local default server binary is gentle-shell-server", () => {
   assert.deepEqual(t.commandLine(["list", "--json"]), { command: "gentle-shell-server", args: ["list", "--json"] });
 });
 
-test("ssh command line has the exact hardened option order and no sh -c", () => {
+test("ssh command line has the exact hardened option order and no sh -c", (t0) => {
   const t = createTransport({ host: "box", port: 443, identityFile: "/k/id", sshBin: "ssh" });
+  t0.after(() => t.close());
   const { command, args } = t.commandLine(["rpc", "ab12"]);
   assert.equal(command, "ssh");
   const controlPath = args.find((a) => a.startsWith("ControlPath="))!;
@@ -42,8 +43,9 @@ test("ssh command line has the exact hardened option order and no sh -c", () => 
   assert.equal(t.commandLine(["list", "--json"]).args.find((a) => a.startsWith("ControlPath=")), controlPath);
 });
 
-test("ssh without port/key omits -p and -i", () => {
+test("ssh without port/key omits -p and -i", (t0) => {
   const t = createTransport({ host: "box", sshBin: "ssh" });
+  t0.after(() => t.close());
   const { args } = t.commandLine(["list", "--json"]);
   assert.ok(!args.includes("-p") && !args.includes("-i"));
   assert.deepEqual(args.slice(-3), ["gentle-shell-server", "list", "--json"]);

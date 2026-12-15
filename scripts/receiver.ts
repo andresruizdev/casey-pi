@@ -1,6 +1,6 @@
 /**
  * Minimal Casey webhook receiver for local verification. It checks the
- * HMAC signature, rejects stale timestamps and repeated event ids, and prints
+ * HMAC signature, rejects stale timestamps and repeated event ids (signed body `id`), and prints
  * each accepted event. It is a reference for the gateway, not production code.
  *
  *   CASEY_WEBHOOK_SECRET=... node scripts/receiver.ts [port] [--tls-cert c.pem --tls-key k.pem]
@@ -51,13 +51,21 @@ export async function startReceiver(opts: ReceiverOptions) {
         res.writeHead(401).end(check.reason);
         return;
       }
-      const id = headers["x-casey-event-id"] ?? "";
-      if (seen.has(id)) {
+      // Dedupe on the signed body id: the X-Casey-Event-Id header is not covered by the HMAC.
+      let event: CaseyEvent;
+      try {
+        event = JSON.parse(body) as CaseyEvent;
+        if (typeof event !== "object" || event === null || typeof event.id !== "string" || !event.id) throw new Error("no id");
+      } catch {
+        res.writeHead(400).end("malformed body");
+        return;
+      }
+      if (seen.has(event.id)) {
         res.writeHead(200).end("duplicate");
         return;
       }
-      seen.add(id);
-      const received = { event: JSON.parse(body) as CaseyEvent, headers, at: Date.now() };
+      seen.add(event.id);
+      const received = { event, headers, at: Date.now() };
       accepted.push(received);
       opts.onEvent?.(received);
       res.writeHead(200).end("ok");

@@ -17,7 +17,10 @@ export function backoffDelay(attempt: number, retry: CaseyConfig["retry"]): numb
   return Math.min(retry.maxMs, retry.baseMs * 2 ** Math.max(0, attempt - 1));
 }
 
-/** Sliding one-minute window, global and per session. */
+/**
+ * Sliding one-minute window, per process and per session. Under Gentle Shell every
+ * session is its own process, so the process-wide limit is effectively per session.
+ */
 export class RateLimiter {
   private global: number[] = [];
   private perSession = new Map<string, number[]>();
@@ -216,6 +219,8 @@ export function createSender(opts: SenderOptions): Sender {
   /** Controllers of in-flight requests; stop() aborts all of them. */
   const live = new Set<AbortController>();
   let backoffUntil = 0;
+  /** Counts stop() calls so a stop during flush() is not undone when flush restores its state. */
+  let stopCalls = 0;
 
   function abortAll(): void {
     for (const c of live) c.abort();
@@ -345,12 +350,14 @@ export function createSender(opts: SenderOptions): Sender {
       void drain();
     },
     stop() {
+      stopCalls += 1;
       stopped = true;
       clearTimeout(timer);
       abortAll();
     },
     async flush(budgetMs) {
       const wasStopped = stopped;
+      const stopsBefore = stopCalls;
       stopped = false;
       backoffUntil = 0;
       let budget: NodeJS.Timeout | undefined;
@@ -365,7 +372,7 @@ export function createSender(opts: SenderOptions): Sender {
         // never reject
       } finally {
         clearTimeout(budget);
-        stopped = wasStopped;
+        stopped = wasStopped || stopCalls !== stopsBefore;
         if (stopped) {
           clearTimeout(timer);
           abortAll();
