@@ -143,14 +143,14 @@ Every request carries:
 
 | Header | Value |
 |--------|-------|
-| `X-Casey-Timestamp` | Unix seconds |
+| `X-Casey-Signature` | `t=<unix seconds>,v1=<hex>` (Stripe style) |
+| `X-Casey-Timestamp` | Unix seconds, same value as `t` (informational) |
 | `X-Casey-Event-Id` | Event UUID |
-| `X-Casey-Signature` | `sha256=<hex>` |
 
-The signature is `HMAC-SHA256(key, timestamp + "." + rawBody)`, where the key is the shared secret. A receiver must:
+`v1` is `HMAC-SHA256(key, t + "." + rawBody)` in hex, where the key is the shared secret. A receiver must:
 
-1. Verify the signature over the **raw** body, using a constant-time comparison.
-2. Reject timestamps more than 5 minutes from now.
+1. Read `t` and `v1` from `X-Casey-Signature` and verify `v1` over the **raw** body, using a constant-time comparison.
+2. Reject a `t` more than 5 minutes from now. Use the signed `t`, not `X-Casey-Timestamp`.
 3. Reject (or ignore) event ids it has already processed.
 4. Answer `2xx` once the event is accepted.
 
@@ -160,20 +160,23 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 const seen = new Set(); // use a persistent, expiring store in production
 
 export function accept(key, headers, rawBody) {
-  const ts = headers["x-casey-timestamp"];
-  const sig = headers["x-casey-signature"] ?? "";
-  if (!ts || Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
-  const expected = `sha256=${createHmac("sha256", key).update(`${ts}.${rawBody}`).digest("hex")}`;
-  if (expected.length !== sig.length) return false;
-  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) return false;
-  const id = headers["x-casey-event-id"];
+  const parts = Object.fromEntries(
+    (headers["x-casey-signature"] ?? "").split(",").map((p) => p.trim().split("=", 2)),
+  );
+  const { t, v1 } = parts;
+  if (!t || !v1 || !/^\d+$/.test(t) || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;
+  const expected = createHmac("sha256", key).update(`${t}.${rawBody}`).digest("hex");
+  if (expected.length !== v1.length) return false;
+  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(v1))) return false;
+  // Deduplicate on the signed body id: X-Casey-Event-Id itself is not covered by the HMAC.
+  const id = JSON.parse(rawBody).id;
   if (!id || seen.has(id)) return false;
   seen.add(id);
   return true;
 }
 ```
 
-`src/sign.ts` exports `verify(key, headers, body)`, which does the signature and age checks. `scripts/receiver.ts` is a small reference receiver.
+`src/sign.ts` exports `verify(key, headers, body)`, which does the signature and age checks (and `parseSignature(header)`). `scripts/receiver.ts` is a small reference receiver.
 
 ## Delivery guarantees
 
