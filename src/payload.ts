@@ -101,17 +101,37 @@ export function buildEvent(input: BuildEventInput): CaseyEvent {
 // One pass, first alternative wins at each position. Every branch starts behind a
 // lookbehind so a token is scanned once (linear time):
 //  1. URLs (scheme://...) are matched whole and left untouched,
-//  2. ~/... and ../... paths are always hidden,
+//  2. ~/... and ../... paths are hidden. The branch takes a whole ./ ../ run in one match (no
+//     backtracking, so runs of "./" stay linear); hideRelative decides what to hide,
 //  3. absolute paths are hidden unless they normalize to something inside cwd.
 const PATH_OR_URL =
-  /(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*|(?<![\w.~-])(?:~\/|(?:\.{1,2}\/)*\.\.\/)[\w.@+\/-]*|(?<![\w.~-])\/(?:[\w.@+-]+\/)+[\w.@+-]*/g;
+  /(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*|(?<![\w.~-])(?:~\/|(?:\.{1,2}\/)+)[\w.@+\/-]*|(?<![\w.~-])\/(?:[\w.@+-]+\/)+[\w.@+-]*/g;
+
+// Hide a ./ ../ run from its first "../" segment (and the ./ ../ segments right before it),
+// and anything after a doubled slash, which starts an absolute path ("./build//home/x").
+// Linear: two searches plus a backwards walk over segments already matched.
+function hideRelative(m: string): string {
+  const doubled = m.indexOf("//");
+  const head = doubled < 0 ? m : m.slice(0, doubled + 1);
+  const tail = doubled < 0 ? "" : "[path]";
+  let i = head.search(/(?<![^/])\.\.\//);
+  if (i < 0) return head + tail;
+  m = head;
+  for (;;) {
+    if (i >= 3 && m.startsWith("../", i - 3) && (i === 3 || m[i - 4] === "/")) i -= 3;
+    else if (i >= 2 && m.startsWith("./", i - 2) && (i === 2 || m[i - 3] === "/")) i -= 2;
+    else break;
+  }
+  return m.slice(0, i) + "[path]";
+}
 
 function hidePathsOutside(text: string, cwd: string): string {
   const base = posix.normalize(cwd);
   const root = base.endsWith("/") ? base : `${base}/`;
   return text.replace(PATH_OR_URL, (m) => {
     if (m.includes("://")) return m;
-    if (m.startsWith("~") || m.startsWith(".")) return "[path]";
+    if (m.startsWith("~")) return "[path]";
+    if (m.startsWith(".")) return hideRelative(m);
     const n = posix.normalize(m);
     return n === base || n.startsWith(root) ? m : "[path]";
   });

@@ -147,3 +147,23 @@ test("S24 new rules stay linear on pathological input", () => {
     assert.ok(performance.now() - t < 100, `redact too slow on ${input.slice(0, 12)}`);
   }
 });
+
+test("redacts sensitive pairs that follow another pair, inside URLs or form bodies (JD-B-001)", () => {
+  const cases: Array<[string, string]> = [
+    ["https://api.example.com/cb?access_token=abcdef1234567890XYZ", "abcdef1234567890XYZ"],
+    ["curl 'https://hooks.example.com/x?api_key=abc123secret'", "abc123secret"],
+    ["user=bob&password=hunter2", "hunter2"],
+    ["-d client_id=1&client_secret=abc999", "abc999"],
+    ["note:password=hunter2", "hunter2"],
+    ["url=https://h/x?token=abc999", "abc999"],
+  ];
+  for (const [input, secret] of cases) assert.ok(!redact(input).includes(secret), input);
+  assert.equal(redact("see https://example.com/a?page=2&sort=asc"), "see https://example.com/a?page=2&sort=asc");
+});
+
+test("pair redaction stays linear on chained separators", () => {
+  const t = Date.now();
+  redact("a=".repeat(50_000));
+  redact("a:".repeat(50_000));
+  assert.ok(Date.now() - t < 1000);
+});
