@@ -137,6 +137,9 @@ test("S24 new rules stay linear on pathological input", () => {
     "AIza".repeat(50_000),
     "api ".repeat(50_000),
     `auth${"_".repeat(200_000)}`,
+    "token".repeat(40_000),
+    "pwd".repeat(60_000),
+    "secret.".repeat(30_000),
   ];
   for (const input of inputs) {
     const t = performance.now();

@@ -5,9 +5,12 @@
 
 export const REDACTED = "[REDACTED]";
 
+/** Key names whose values are secrets; "auth(?!ors?\b|ority)" skips author(s)/authority. */
+const SENSITIVE_KEY = /password|passwd|pwd|secret|token|api[ _-]?key|access[ _-]?key|private[ _-]?key|auth(?!ors?\b|ority)/i;
+
 interface Rule {
   pattern: RegExp;
-  replace: string;
+  replace: string | ((match: string, ...groups: string[]) => string);
 }
 
 const RULES: Rule[] = [
@@ -48,17 +51,24 @@ const RULES: Rule[] = [
     replace: `$1${REDACTED}`,
   },
   // Sensitive key/value pairs in any case, with "=" or ":" and optional spaces.
-  // The key starts at a token boundary (lookbehind) so each token is scanned once;
-  // "auth(?!ors?\b|ority)" skips author(s)/authority. An optional Bearer/Basic scheme word is kept.
+  // The regex only takes a whole key token (lookbehind: one attempt per token, so linear);
+  // whether the key is sensitive is decided afterwards by SENSITIVE_KEY. Searching for the
+  // keyword inside the regex backtracked through every occurrence (quadratic on "tokentoken...").
+  // An optional Bearer/Basic scheme word is kept.
   {
     pattern:
-      /(?<![\w.-])([\w.-]*(?:password|passwd|pwd|secret|token|api[ _-]?key|access[ _-]?key|private[ _-]?key|auth(?!ors?\b|ority))[\w.-]*["']?[ \t]*[=:][ \t]*(?:(?:bearer|basic)[ \t]+)?)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/gi,
-    replace: `$1${REDACTED}`,
+      /(?<![\w.-])([\w.-]+(?: key)?)(["']?[ \t]*[=:][ \t]*(?:(?:bearer|basic)[ \t]+)?)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/gi,
+    replace: (match, key, sep) => (SENSITIVE_KEY.test(key) ? `${key}${sep}${REDACTED}` : match),
   },
 ];
 
 export function redact(text: string): string {
   let out = text;
-  for (const rule of RULES) out = out.replace(rule.pattern, rule.replace);
+  for (const rule of RULES) {
+    out =
+      typeof rule.replace === "string"
+        ? out.replace(rule.pattern, rule.replace)
+        : out.replace(rule.pattern, rule.replace as (substring: string, ...args: string[]) => string);
+  }
   return out;
 }
