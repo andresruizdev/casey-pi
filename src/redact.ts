@@ -5,8 +5,12 @@
 
 export const REDACTED = "[REDACTED]";
 
-/** Key names whose values are secrets; "auth(?!ors?\b|ority)" skips author(s)/authority. */
-const SENSITIVE_KEY = /password|passwd|pwd|secret|token|api[ _-]?key|access[ _-]?key|private[ _-]?key|auth(?!ors?\b|ority)/i;
+/**
+ * Key names whose values are secrets; "auth(?!ors?\b|ority)" skips author(s)/authority and
+ * the lookarounds around "pass" keep it to the word (DB_PASS, passphrase) but not passed/compass.
+ */
+const SENSITIVE_KEY =
+  /password|passwd|pwd|secret|token|credential|api[ _-]?key|access[ _-]?key|private[ _-]?key|auth(?!ors?\b|ority)|(?<![a-z])pass(?:phrase)?(?![a-z])/i;
 
 interface Rule {
   pattern: RegExp;
@@ -24,16 +28,29 @@ const RULES: Rule[] = [
   // GitHub tokens (classic and fine-grained).
   { pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}/g, replace: REDACTED },
   { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/g, replace: REDACTED },
+  // JWTs (header and payload start with eyJ; the signature may be empty), Stripe secret/restricted
+  // keys, npm and GitLab tokens. Each is anchored once with a lookbehind, so it scans linearly.
+  { pattern: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/g, replace: REDACTED },
+  { pattern: /(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}/g, replace: REDACTED },
+  { pattern: /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}/g, replace: REDACTED },
+  { pattern: /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/g, replace: REDACTED },
   // AWS access key ids.
   { pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replace: REDACTED },
   // Slack and Google API keys.
   { pattern: /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g, replace: REDACTED },
   { pattern: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}/g, replace: REDACTED },
-  // Credentials in URLs: keep scheme, user and host, hide the password.
-  // The lookbehind keeps the scheme scan from restarting inside a token (quadratic).
+  // Credentials in URLs: keep scheme, user and host, hide the password (everything up to the last
+  // "@" of the token, so passwords containing "@" or "/" are covered) or a token-like userinfo
+  // without password. The lookbehind keeps the scheme scan from restarting inside a token (quadratic).
   {
-    pattern: /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/g,
-    replace: `$1${REDACTED}@`,
+    pattern: /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*:\/\/)(?:([^\s:/@]+:)(\S*)|([\w.~%+-]{16,})@)/g,
+    replace: (match, scheme = "", user = "", rest = "") => {
+      if (!user) return `${scheme}${REDACTED}@`;
+      const at = rest.lastIndexOf("@");
+      // No "@": not userinfo. Digits then "/": a port (host:443/@scope/pkg), not a password.
+      if (at < 0 || /^\d+(?:\/|$)/.test(rest)) return match;
+      return `${scheme}${user}${REDACTED}${rest.slice(at)}`;
+    },
   },
   // Bearer tokens in any case: keep the scheme word, hide the credential. Plain words
   // ("bearer of news") stay: the token needs a digit, a symbol or 20+ letters.
@@ -60,7 +77,26 @@ const RULES: Rule[] = [
 //  2. only for a sensitive key is the value consumed (PAIR_VALUE, sticky). A non-sensitive key
 //     leaves its value in the text, so scanning resumes right after the separator.
 const PAIR_KEY = /(?<![\w.-])([\w.-]+(?: key)?)(["']?[ \t]*[=:][ \t]*(?:(?:bearer|basic)[ \t]+)?)/gi;
-const PAIR_VALUE = /"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+/y;
+// Quoted values end at the matching unescaped quote (backslash escapes, doubled quotes); an
+// unterminated one runs to the end of the line. Unquoted values run to the next whitespace.
+const PAIR_VALUE = /"(?:[^"\\\r\n\u2028\u2029]|\\.|"")*"?|'(?:[^'\\\r\n\u2028\u2029]|\\.|'')*'?|\S+/y;
+// CLI flag followed by its value: "--password x". One attempt per flag token (lookbehind).
+const FLAG = /(?<![\w-])(--[\w-]+)([ \t]+)/g;
+
+function redactFlags(text: string): string {
+  let out = "";
+  let last = 0;
+  FLAG.lastIndex = 0;
+  for (let m = FLAG.exec(text); m; m = FLAG.exec(text)) {
+    if (!SENSITIVE_KEY.test(m[1] ?? "") || text[FLAG.lastIndex] === "-") continue;
+    PAIR_VALUE.lastIndex = FLAG.lastIndex;
+    if (!PAIR_VALUE.exec(text)) continue;
+    out += `${text.slice(last, FLAG.lastIndex)}${REDACTED}`;
+    last = PAIR_VALUE.lastIndex;
+    FLAG.lastIndex = last;
+  }
+  return out + text.slice(last);
+}
 
 function redactPairs(text: string): string {
   let out = "";
@@ -85,5 +121,5 @@ export function redact(text: string): string {
         ? out.replace(rule.pattern, rule.replace)
         : out.replace(rule.pattern, rule.replace as (substring: string, ...args: string[]) => string);
   }
-  return redactPairs(out);
+  return redactPairs(redactFlags(out));
 }

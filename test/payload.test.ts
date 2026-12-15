@@ -165,7 +165,7 @@ test("S21 makeExcerpt normalizes .. before checking cwd", () => {
 });
 
 test("S21 makeExcerpt never alters URLs", () => {
-  const text = "go to https://example.com/a/b/c?x=1 and file:///etc/hosts/x and git+ssh://h/org/repo.git";
+  const text = "go to https://example.com/a/b/c?x=1 and git+ssh://h/org/repo.git";
   assert.equal(makeExcerpt(text, OPTS, CWD), text);
   assert.equal(makeExcerpt("https://e.test/a/b and /etc/x/y", OPTS, CWD), "https://e.test/a/b and [path]");
 });
@@ -235,4 +235,95 @@ test("relative paths with ../ are still hidden", () => {
   assert.equal(ex("see ./a/b now"), "see ./a/b now");
   assert.equal(ex("see ./a/../b now"), "see ./a/[path] now");
   assert.equal(ex("see ././../b now"), "see [path] now");
+});
+
+function titleOf(title: string): string {
+  return buildEvent({ seq: 1, host: "h", type: "session.settled", session: { ...session, title }, state: "idle" }).session.title;
+}
+
+test("S4 hides absolute paths with single spaces (>= 2 segments)", () => {
+  assert.equal(makeExcerpt("cat /home/bob/my file.txt", OPTS, CWD), "cat [path]");
+  assert.equal(makeExcerpt("/Users/bob/Library/Application Support/x", OPTS, CWD), "[path]");
+  assert.equal(makeExcerpt("read /etc/secrets/db.conf now", OPTS, CWD), "read [path] now");
+  assert.equal(makeExcerpt("edited /work/project/src/a b.ts ok", OPTS, CWD), "edited /work/project/src/a b.ts ok");
+  assert.equal(makeExcerpt("Write /etc/hosts/x or /work/project/a.ts or ~/n", OPTS, CWD), "Write [path] or /work/project/a.ts or [path]");
+});
+
+test("S4 hides single-component system roots only", () => {
+  assert.equal(makeExcerpt("ls /opt now", OPTS, CWD), "ls [path] now");
+  for (const root of ["etc", "root", "home", "Users", "var", "srv", "mnt", "tmp"]) {
+    assert.equal(makeExcerpt(`in /${root} dir`, OPTS, CWD), "in [path] dir", root);
+  }
+  assert.equal(makeExcerpt("in /optional and /foo and and/or", OPTS, CWD), "in /optional and /foo and and/or");
+});
+
+test("S4 hides $HOME, %USERPROFILE% and Windows drive paths", () => {
+  assert.equal(makeExcerpt("open $HOME/work/notes now", OPTS, CWD), "open [path] now");
+  assert.equal(makeExcerpt("open ${HOME}/work/notes now", OPTS, CWD), "open [path] now");
+  assert.equal(makeExcerpt("open C:\\Users\\bob\\notes.txt now", OPTS, CWD), "open [path] now");
+  assert.equal(makeExcerpt("open c:/Users/bob/my file.txt now", OPTS, CWD), "open [path] now");
+  assert.equal(makeExcerpt("open %USERPROFILE%\\Documents\\x.txt now", OPTS, CWD), "open [path] now");
+  assert.equal(makeExcerpt("echo $HOME and $PATH", OPTS, CWD), "echo $HOME and $PATH");
+  assert.equal(makeExcerpt("note:a time 10:30 and a:b", OPTS, CWD), "note:a time 10:30 and a:b");
+});
+
+test("S4 treats file:// URLs as paths and leaves other URLs intact", () => {
+  assert.equal(makeExcerpt("see file:///opt/data/x now", OPTS, CWD), "see [path] now");
+  assert.equal(makeExcerpt("see (file:///etc/a/b).", OPTS, CWD), "see ([path]).");
+  assert.equal(makeExcerpt("see file:///work/project/a.ts now", OPTS, CWD), "see file:///work/project/a.ts now");
+  assert.equal(makeExcerpt("see file:///work/project/../../etc/x", OPTS, CWD), "see [path]");
+  assert.equal(makeExcerpt("see file:///work/project/%2e%2e/%2e%2e/etc/x", OPTS, CWD), "see [path]");
+  assert.equal(makeExcerpt("see FILE://server/share/x", OPTS, CWD), "see [path]");
+  const urls = "go https://example.com/home/a/b and ftp://h/opt/x";
+  assert.equal(makeExcerpt(urls, OPTS, CWD), urls);
+});
+
+test("S4 new path rules stay linear on pathological input (200k chars)", () => {
+  const inputs = [
+    "/a/b ".repeat(40_000),
+    `/a/b ${"x".repeat(200_000)}`,
+    "/a/b x.".repeat(30_000),
+    `/a/b${" x".repeat(100_000)}`,
+    `/a/b${" .".repeat(100_000)}`,
+    "C:\\".repeat(66_000),
+    "c:/a ".repeat(40_000),
+    "%USERPROFILE%\\".repeat(15_000),
+    "%".repeat(200_000),
+    "$HOME/".repeat(33_000),
+    "${HOME}".repeat(28_000),
+    "/tmp ".repeat(40_000),
+    "/home".repeat(40_000),
+    "file:///".repeat(25_000),
+    "file://".repeat(28_000),
+    `file:///${"%2e".repeat(66_000)}`,
+    "a:".repeat(100_000),
+    "a:/".repeat(66_000),
+  ];
+  for (const input of inputs) {
+    const t = performance.now();
+    titleOf(input);
+    assert.ok(performance.now() - t < 1000, `path hiding too slow on ${input.slice(0, 12)}`);
+  }
+});
+
+test("S5 makeExcerpt cut of a long token is linear", () => {
+  const opts = { enabled: true, maxChars: 3000, redact: true };
+  const limit = 8192 + 3000 * 20;
+  const input = `${"a".repeat(limit - 1200)} ${"b".repeat(5000)}`;
+  const t = performance.now();
+  const out = makeExcerpt(input, opts, CWD);
+  assert.ok(performance.now() - t < 1000, "makeExcerpt cut too slow");
+  assert.ok(out && out.length <= 3000);
+  assert.equal(makeExcerpt("a".repeat(limit + 10), opts, CWD), null);
+  const t2 = performance.now();
+  makeExcerpt(`${"a".repeat(limit - 1200)}\n${"b ".repeat(30_000)}`, opts, CWD);
+  assert.ok(performance.now() - t2 < 1000);
+});
+
+test("S5 the cut still drops only the trailing partial word", () => {
+  const opts = { enabled: true, maxChars: 300, redact: true };
+  const limit = 8192 + 300 * 20;
+  const out = makeExcerpt("w ".repeat(limit), opts, CWD);
+  assert.ok(out && out.startsWith("w w w"));
+  assert.equal(makeExcerpt("short text", opts, CWD), "short text");
 });

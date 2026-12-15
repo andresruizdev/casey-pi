@@ -167,3 +167,127 @@ test("pair redaction stays linear on chained separators", () => {
   redact("a:".repeat(50_000));
   assert.ok(Date.now() - t < 1000);
 });
+
+test("S1 redacts the whole userinfo password up to the last @", () => {
+  const cases: [string, string][] = [
+    ["postgres://user:p@ss@host/db", `postgres://user:${REDACTED}@host/db`],
+    ["https://user:ab/cd@host/x", `https://user:${REDACTED}@host/x`],
+    ["(https://u:pw@host)", `(https://u:${REDACTED}@host)`],
+    ["https://user:p:w@host", `https://user:${REDACTED}@host`],
+  ];
+  for (const [input, expected] of cases) assert.equal(redact(input), expected, input);
+});
+
+test("S1 redacts a long token used alone as userinfo", () => {
+  assert.equal(redact("https://tok3nvalue1234567890@host/x"), `https://${REDACTED}@host/x`);
+  assert.equal(redact("git+https://ghx_abc.DEF-1234567890zz@host"), `git+https://${REDACTED}@host`);
+});
+
+test("S1 leaves URLs without credentials intact", () => {
+  for (const text of [
+    "https://user@host/x",
+    "ssh://git@github.com/org/repo.git",
+    "http://localhost:8080/x",
+    "https://registry.npmjs.org:443/@scope/pkg",
+    "https://example.com/a:b@c",
+    "mail me at someone.long.name.here@example.com",
+  ]) assert.equal(redact(text), text, text);
+});
+
+test("S2 quoted and unquoted values are fully redacted", () => {
+  const cases: [string, string][] = [
+    ["password=abc;def123", `password=${REDACTED}`],
+    ["password: abc,def", `password: ${REDACTED}`],
+    ['Password: "my pa\\"ss word" tail', `Password: ${REDACTED} tail`],
+    ["pwd='it''s' tail", `pwd=${REDACTED} tail`],
+    ['pwd="a ""b"" c" tail', `pwd=${REDACTED} tail`],
+    ["token='a\\'b c' tail", `token=${REDACTED} tail`],
+    ['secret: "unterminated value here\nnext', `secret: ${REDACTED}\nnext`],
+    ['{"password": "x\\\\", "k": 1}', `{"password": ${REDACTED}, "k": 1}`],
+    ["pwd=''", `pwd=${REDACTED}`],
+  ];
+  for (const [input, expected] of cases) assert.equal(redact(input), expected, input);
+});
+
+test("S2 new keys and CLI flags", () => {
+  const cases: [string, string][] = [
+    ["DB_PASS: x", `DB_PASS: ${REDACTED}`],
+    ["passphrase: x", `passphrase: ${REDACTED}`],
+    ["pass=x", `pass=${REDACTED}`],
+    ["aws_credential=abc", `aws_credential=${REDACTED}`],
+    ["credentials: abc", `credentials: ${REDACTED}`],
+    ["run --password x now", `run --password ${REDACTED} now`],
+    ["run --token abc123 --secret 's p' --db-password  zz", `run --token ${REDACTED} --secret ${REDACTED} --db-password  ${REDACTED}`],
+    ["run --password=x", `run --password=${REDACTED}`],
+  ];
+  for (const [input, expected] of cases) assert.equal(redact(input), expected, input);
+});
+
+test("S2 leaves related prose and flags intact", () => {
+  for (const text of [
+    "pass the salt; bypass: none; compass north; passed: 5 tests; the passenger list",
+    "run --author x --verbose",
+    "run --password --other",
+    "the password is secret enough",
+  ]) assert.equal(redact(text), text, text);
+});
+
+test("S3 redacts JWT, Stripe, npm and GitLab tokens", () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+  const cases: [string, string][] = [
+    [`jwt ${jwt} ok`, `jwt ${REDACTED} ok`],
+    ["k sk_live_4eC39HqLyjWDarjtT1zdp7dc ok", `k ${REDACTED} ok`],
+    ["k sk_test_4eC39HqLyjWDarjtT1zdp7dc", `k ${REDACTED}`],
+    ["k rk_live_4eC39HqLyjWDarjtT1zdp7dc", `k ${REDACTED}`],
+    ["npm npm_abcdefghijklmnopqrstuvwxyz0123456789 ok", `npm ${REDACTED} ok`],
+    ["glpat-abcdefghij0123456789 ok", `${REDACTED} ok`],
+    ["glpat-ab_cd-efghij0123456789xyz", REDACTED],
+    ["unsigned eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0. end", `unsigned ${REDACTED} end`],
+  ];
+  for (const [input, expected] of cases) assert.equal(redact(input), expected, input);
+});
+
+test("S3 leaves look-alike prose intact", () => {
+  for (const text of ["use npm_config_x or sk_live_ prefix", "see eyJ and glpat- docs", "a.eyJ.b the npm_ registry"]) {
+    assert.equal(redact(text), text);
+  }
+});
+
+test("S1-S3 new rules stay linear on pathological input (200k chars)", () => {
+  const inputs = [
+    `https://${"u".repeat(200_000)}`,
+    `https://u:${"p".repeat(200_000)}`,
+    `https://u:${"@".repeat(200_000)}`,
+    `https://u:${"/@".repeat(100_000)}`,
+    "https://a:b@".repeat(16_000),
+    "https://".repeat(25_000),
+    `https://${"a".repeat(20)}${"@".repeat(100_000)}`,
+    "eyJ".repeat(66_000),
+    "eyJa.".repeat(40_000),
+    `eyJ${"a".repeat(200_000)}`,
+    `eyJa.eyJb.${"c".repeat(200_000)}`,
+    "sk_live_".repeat(25_000),
+    "npm_".repeat(50_000),
+    "glpat-".repeat(33_000),
+    `glpat-${"a".repeat(200_000)}`,
+    "--password ".repeat(18_000),
+    "--".repeat(100_000),
+    `${"-".repeat(200_000)} x`,
+    `--password${" ".repeat(200_000)}x`,
+    `password="${"a".repeat(200_000)}`,
+    `password='${"''".repeat(100_000)}`,
+    `password="${"\\".repeat(100_000)}`,
+    `password=${"\\".repeat(100_000)}`,
+    `pass="${' "'.repeat(100_000)}`,
+    "pass:".repeat(40_000),
+    "pass=''".repeat(30_000),
+    'pwd="x" '.repeat(25_000),
+    "credential".repeat(20_000),
+    `pass${" ".repeat(200_000)}=x`,
+  ];
+  for (const input of inputs) {
+    const t = performance.now();
+    redact(input);
+    assert.ok(performance.now() - t < 1000, `redact too slow on ${input.slice(0, 14)}`);
+  }
+});
