@@ -1,0 +1,46 @@
+{
+  "name": "casey-pi",
+  "version": "0.1.0",
+  "description": "Casey for Grok Bot: pi / Gentle Shell extension that notifies a Grok Bot gateway about session events through signed webhooks.",
+  "license": "MIT",
+  "author": "Andrés Ruiz",
+  "type": "module",
+  "private": true,
+  "keywords": [
+    "pi-package",
+    "pi",
+    "gentle-shell",
+    "grok-bot"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andresruizdev/casey-pi.git"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "files": [
+    "extensions/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/casey.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.10.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
