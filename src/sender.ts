@@ -110,7 +110,8 @@ export class Outbox {
       if (!line.trim()) continue;
       try {
         const item = JSON.parse(line) as OutboxItem;
-        if (item?.event?.id) this.items.push(item);
+        // A new process retries at once: backoff timestamps from a previous run are stale.
+        if (item?.event?.id) this.items.push({ ...item, nextAt: 0 });
       } catch {
         this.log.warn("outbox line skipped (corrupt)");
       }
@@ -148,8 +149,10 @@ export class Outbox {
 export interface SenderOptions {
   config: CaseyConfig;
   secret: string | null;
-  /** Directory for the outbox file (<agentDir>/casey). */
+  /** Directory for the outbox file (<agentDir>/casey/outbox). */
   dir: string;
+  /** Outbox file name; one per session so concurrent session processes never share a file. */
+  outboxName?: string;
   log: Logger;
   fetch?: typeof fetch;
   now?: () => number;
@@ -174,7 +177,7 @@ export function createSender(opts: SenderOptions): Sender {
   const { config, secret, log } = opts;
   const doFetch = opts.fetch ?? fetch;
   const now = opts.now ?? Date.now;
-  const outbox = new Outbox(join(opts.dir, OUTBOX_FILE), config.outbox.maxItems, log);
+  const outbox = new Outbox(join(opts.dir, opts.outboxName ?? OUTBOX_FILE), config.outbox.maxItems, log);
   const limiter = new RateLimiter(config.rateLimit);
 
   let stopped = false;

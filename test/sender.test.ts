@@ -118,6 +118,15 @@ test("Outbox persists, dedupes by id, and drops the oldest past maxItems", () =>
   assert.deepEqual(reloaded.items.map((i) => i.event.id), [b.id, c.id]);
 });
 
+test("Outbox makes reloaded events due immediately (stale backoff from a previous process)", () => {
+  const d = tmp();
+  const file = join(d, "outbox.jsonl");
+  writeFileSync(file, JSON.stringify({ event: event(4), attempts: 3, nextAt: Date.now() + 3_600_000 }) + "\n");
+  const box = new Outbox(file, 10, memoryLog());
+  assert.equal(box.items[0]!.nextAt, 0);
+  assert.equal(box.items[0]!.attempts, 3);
+});
+
 test("Outbox survives a corrupt file", () => {
   const d = tmp();
   const file = join(d, "outbox.jsonl");

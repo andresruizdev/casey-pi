@@ -33,7 +33,9 @@
   "scripts": {
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "e2e": "node scripts/e2e.ts",
+    "receiver": "node scripts/receiver.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.10.0"
