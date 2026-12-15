@@ -3,6 +3,7 @@
  * only id and ts get defaults.
  */
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import { redact } from "./redact.ts";
 
 export const SCHEMA = "casey.event/1";
@@ -81,11 +82,15 @@ export function buildEvent(input: BuildEventInput): CaseyEvent {
     ts: input.ts ?? new Date().toISOString(),
     host: input.host,
     type: input.type,
-    session: { ...input.session, relayId: null },
+    session: {
+      ...input.session,
+      title: hidePathsOutside(redact(input.session.title), input.session.cwd),
+      relayId: null,
+    },
     state: input.state,
     outcome: input.outcome ?? null,
     prompt: input.prompt
-      ? { kind: input.prompt.kind, title: cut(redact(input.prompt.title), PROMPT_TITLE_MAX) }
+      ? { kind: input.prompt.kind, title: cut(hidePathsOutside(redact(input.prompt.title), input.session.cwd), PROMPT_TITLE_MAX) }
       : null,
     request: null,
     excerpt: input.excerpt ?? null,
@@ -93,11 +98,23 @@ export function buildEvent(input: BuildEventInput): CaseyEvent {
   };
 }
 
-const ABSOLUTE_PATH = /(?<![\w.~-])\/(?:[\w.@+-]+\/)+[\w.@+-]*/g;
+// One pass, first alternative wins at each position. Every branch starts behind a
+// lookbehind so a token is scanned once (linear time):
+//  1. URLs (scheme://...) are matched whole and left untouched,
+//  2. ~/... and ../... paths are always hidden,
+//  3. absolute paths are hidden unless they normalize to something inside cwd.
+const PATH_OR_URL =
+  /(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*|(?<![\w.~-])(?:~\/|(?:\.{1,2}\/)*\.\.\/)[\w.@+\/-]*|(?<![\w.~-])\/(?:[\w.@+-]+\/)+[\w.@+-]*/g;
 
 function hidePathsOutside(text: string, cwd: string): string {
-  const root = cwd.endsWith("/") ? cwd : `${cwd}/`;
-  return text.replace(ABSOLUTE_PATH, (p) => (p === cwd || p.startsWith(root) ? p : "[path]"));
+  const base = posix.normalize(cwd);
+  const root = base.endsWith("/") ? base : `${base}/`;
+  return text.replace(PATH_OR_URL, (m) => {
+    if (m.includes("://")) return m;
+    if (m.startsWith("~") || m.startsWith(".")) return "[path]";
+    const n = posix.normalize(m);
+    return n === base || n.startsWith(root) ? m : "[path]";
+  });
 }
 
 const EXCERPT_SCAN_BASE = 8192;

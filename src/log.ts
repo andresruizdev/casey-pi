@@ -22,6 +22,21 @@ export interface LoggerOptions {
 
 export const LOG_FILE = "casey.log";
 
+const MAX_DEPTH = 8;
+
+/** Redact every string inside a field value; the result is serialized afterwards, never re-redacted. */
+function redactValue(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return redact(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_DEPTH) return "[truncated]";
+  if (Array.isArray(value)) return value.map((v) => redactValue(v, depth + 1));
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = redactValue(v, depth + 1);
+  return out;
+}
+
 export function createLogger(dir: string, opts: LoggerOptions = {}): Logger {
   const maxBytes = opts.maxBytes ?? 1024 * 1024;
   const files = opts.files ?? 3;
@@ -42,7 +57,7 @@ export function createLogger(dir: string, opts: LoggerOptions = {}): Logger {
 
   function write(level: string, msg: string, fields?: LogFields): void {
     try {
-      const line = `${redact(JSON.stringify({ ts: now().toISOString(), level, msg, ...fields }))}\n`;
+      const line = `${JSON.stringify({ ts: now().toISOString(), level, ...(redactValue({ msg, ...fields }) as LogFields) })}\n`;
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       let size = 0;
       try {

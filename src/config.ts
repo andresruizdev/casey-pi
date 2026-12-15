@@ -121,6 +121,12 @@ function readRaw(file: string, issues: string[]): { raw: Raw; broken: boolean } 
   }
 }
 
+/** Agent directory: PI_CODING_AGENT_DIR (with ~ expanded), else ~/.pi/agent. */
+export function resolveAgentDir(env: Env = process.env): string {
+  const dir = env.PI_CODING_AGENT_DIR?.trim();
+  return dir ? expandHome(dir) : join(homedir(), ".pi", "agent");
+}
+
 export function loadConfig(opts: { agentDir: string; env?: Env }): LoadedConfig {
   const env = opts.env ?? process.env;
   const issues: string[] = [];
@@ -151,8 +157,10 @@ export function loadConfig(opts: { agentDir: string; env?: Env }): LoadedConfig 
   let secret: string | null = env.CASEY_WEBHOOK_SECRET?.trim() || null;
   if (!secret && config.secretFile) {
     try {
-      secret = readFileSync(expandHome(config.secretFile), "utf8").trim() || null;
+      const secretPath = expandHome(config.secretFile);
+      secret = readFileSync(secretPath, "utf8").trim() || null;
       if (!secret) issues.push("secretFile is empty");
+      if ((statSync(secretPath).mode & 0o077) !== 0) issues.push("secretFile should have permissions 0600");
     } catch (err) {
       issues.push(`secretFile unreadable: ${(err as NodeJS.ErrnoException).code ?? "error"}`);
     }

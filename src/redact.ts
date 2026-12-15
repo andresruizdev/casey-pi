@@ -13,7 +13,7 @@ interface Rule {
 const RULES: Rule[] = [
   // Private key blocks; a truncated block (no END line) is redacted to the end.
   {
-    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
     replace: REDACTED,
   },
   // Anthropic / OpenAI style keys.
@@ -23,13 +23,36 @@ const RULES: Rule[] = [
   { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/g, replace: REDACTED },
   // AWS access key ids.
   { pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replace: REDACTED },
-  // Bearer tokens: keep the scheme, hide the credential.
-  { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/g, replace: `Bearer ${REDACTED}` },
+  // Slack and Google API keys.
+  { pattern: /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g, replace: REDACTED },
+  { pattern: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}/g, replace: REDACTED },
+  // Credentials in URLs: keep scheme, user and host, hide the password.
+  // The lookbehind keeps the scheme scan from restarting inside a token (quadratic).
+  {
+    pattern: /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/g,
+    replace: `$1${REDACTED}@`,
+  },
+  // Bearer tokens in any case: keep the scheme word, hide the credential. Plain words
+  // ("bearer of news") stay: the token needs a digit, a symbol or 20+ letters.
+  {
+    pattern: /\b(bearer)\s+(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=-]|[A-Za-z]{20}))[A-Za-z0-9._~+/=-]{6,}/gi,
+    replace: `$1 ${REDACTED}`,
+  },
   // .env style assignments: KEY=value at line start (optionally exported).
   // Whitespace that cannot cross a line: \s would span newlines and rescan runs (quadratic),
   // while [ \t] alone would miss NBSP, \f, \v and other Unicode spaces.
   {
-    pattern: /^([^\S\r\n\u2028\u2029]*(?:export[^\S\r\n\u2028\u2029]+)?[A-Z][A-Z0-9_]*=)\S.*$/gm,
+    // Markdown quote/list markers ("- ", "* ", "> ") may precede the assignment.
+    pattern:
+      /^([^\S\r\n\u2028\u2029]*(?:[-*>][^\S\r\n\u2028\u2029]+)*(?:export[^\S\r\n\u2028\u2029]+)?[A-Z][A-Z0-9_]*=)\S.*$/gm,
+    replace: `$1${REDACTED}`,
+  },
+  // Sensitive key/value pairs in any case, with "=" or ":" and optional spaces.
+  // The key starts at a token boundary (lookbehind) so each token is scanned once;
+  // "auth(?!ors?\b|ority)" skips author(s)/authority. An optional Bearer/Basic scheme word is kept.
+  {
+    pattern:
+      /(?<![\w.-])([\w.-]*(?:password|passwd|pwd|secret|token|api[ _-]?key|access[ _-]?key|private[ _-]?key|auth(?!ors?\b|ority))[\w.-]*["']?[ \t]*[=:][ \t]*(?:(?:bearer|basic)[ \t]+)?)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/gi,
     replace: `$1${REDACTED}`,
   },
 ];

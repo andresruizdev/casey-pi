@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULTS, loadConfig } from "../src/config.ts";
+import { homedir } from "node:os";
+import { DEFAULTS, loadConfig, resolveAgentDir } from "../src/config.ts";
 
 function agentDir(config?: unknown, mode = 0o600): string {
   const dir = mkdtempSync(join(tmpdir(), "casey-config-"));
@@ -129,4 +130,29 @@ test("invalid numbers fall back to defaults with an issue", () => {
   assert.equal(r.config.timeoutMs, 5000);
   assert.equal(r.config.debounceSeconds, 20);
   assert.ok(r.issues.some((i) => i.includes("timeoutMs")));
+});
+
+test("S25 resolveAgentDir uses PI_CODING_AGENT_DIR, expanding ~", () => {
+  assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "/custom/agent" }), "/custom/agent");
+  assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "~" }), homedir());
+  assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "~/my/agent" }), join(homedir(), "my/agent"));
+  assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "~other/x" }), "~other/x");
+});
+
+test("S25 resolveAgentDir defaults to ~/.pi/agent", () => {
+  assert.equal(resolveAgentDir({}), join(homedir(), ".pi", "agent"));
+  assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "  " }), join(homedir(), ".pi", "agent"));
+});
+
+test("S25 a secretFile readable by group/others is reported but still used", () => {
+  const file = secretFile("s3cret");
+  chmodSync(file, 0o644);
+  const r = loadConfig({ agentDir: agentDir({ webhookUrl: "https://h.example.test/", secretFile: file }), env: {} });
+  assert.ok(r.issues.some((i) => i.includes("secretFile") && i.includes("0600")));
+  assert.equal(r.secret, "s3cret");
+});
+
+test("S25 a 0600 secretFile raises no permission issue", () => {
+  const r = loadConfig({ agentDir: agentDir({ webhookUrl: "https://h.example.test/", secretFile: secretFile("s") }), env: {} });
+  assert.ok(!r.issues.some((i) => i.includes("0600")));
 });
