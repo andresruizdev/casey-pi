@@ -3,14 +3,13 @@
  * src/plugin.ts; this file only reads config and registers handlers.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, resolveAgentDir } from "../src/config.ts";
 import { createLogger } from "../src/log.ts";
 import { createCasey } from "../src/plugin.ts";
 
 export default function casey(pi: ExtensionAPI): void {
-  const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  const agentDir = resolveAgentDir();
   const baseDir = join(agentDir, "casey");
   const log = createLogger(baseDir);
   const loaded = loadConfig({ agentDir });

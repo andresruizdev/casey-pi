@@ -26,7 +26,7 @@ The extension is inert until a webhook URL and a shared secret are configured (s
 
 ## Configuration
 
-Config file: `<agentDir>/casey.json`, where `agentDir` is `$PI_CODING_AGENT_DIR` or `~/.pi/agent`. Keep it at mode `0600`; a looser mode logs a warning. An invalid file disables Casey.
+Config file: `<agentDir>/casey.json`, where `agentDir` is `$PI_CODING_AGENT_DIR` (a leading `~` is expanded) or `~/.pi/agent`. Keep it and the `secretFile` at mode `0600`; a looser mode logs a warning. An invalid file disables Casey.
 
 Environment variables override the file:
 
@@ -129,11 +129,12 @@ The extension never asks the agent to continue and never blocks a turn.
 
 ### Privacy
 
-Only metadata plus an optional excerpt of at most 300 characters (the last assistant message, or the error message for `session.error`) is sent. Prompt titles are truncated to 200 characters.
+Only metadata plus an optional excerpt of at most 300 characters (the last assistant message, or the error message for `session.error`) is sent. Prompt titles are truncated to 200 characters. The excerpt, the prompt title and the session title all go through the same redaction and path hiding.
 
 - **Never sent:** tool output, diffs, file contents, environment variables, full long messages, prompt options.
-- **Redacted** (before truncation): private key blocks, `sk-` / `sk-ant-` keys, GitHub tokens, AWS access key ids, `Bearer` tokens, and `.env`-style `KEY=value` lines.
-- **Paths:** absolute paths outside the session `cwd` are replaced by `[path]` in the excerpt.
+- **Redacted** (before truncation): private key blocks (including PGP), `sk-` / `sk-ant-` keys, GitHub tokens, AWS access key ids, Slack `xox*` tokens, Google `AIza` keys, `Bearer` tokens (any case), passwords inside URLs (`scheme://user:[REDACTED]@host`), sensitive `key: value` / `key=value` pairs (password, secret, token, api key, access key, private key, auth), and `.env`-style `KEY=value` lines, also when quoted in Markdown lists or blockquotes.
+- **Paths:** absolute paths outside the session `cwd` (after resolving `..`), `~/...` and `../...` paths are replaced by `[path]`. URLs are left intact.
+- The local log redacts the same way and always stays valid JSON lines.
 - Set `excerpt.enabled: false` to send no excerpt at all.
 
 ## Webhook security (for receivers)
