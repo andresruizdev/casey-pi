@@ -106,8 +106,9 @@ function hidePathsOutside(text: string, cwd: string): string {
  */
 export function makeExcerpt(text: string | undefined | null, opts: ExcerptOptions, cwd: string): string | null {
   if (!opts.enabled || !text) return null;
-  let out = text.replace(/\s+/g, " ").trim();
+  // Redact the raw text first: line-anchored rules (.env) need the original newlines.
+  let out = (opts.redact ? redact(text) : text).replace(/\s+/g, " ").trim();
   if (!out) return null;
-  if (opts.redact) out = hidePathsOutside(redact(out), cwd);
+  if (opts.redact) out = hidePathsOutside(out, cwd);
   return cut(out, opts.maxChars);
 }

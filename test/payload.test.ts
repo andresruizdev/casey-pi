@@ -92,6 +92,11 @@ test("makeExcerpt redacts before cutting so secrets never leak partially", () =>
   assert.ok(!out.includes("sk-ant"));
 });
 
+test("makeExcerpt redacts .env lines on any line, before collapsing whitespace", () => {
+  const out = makeExcerpt("Done.\nAPI_KEY=supersecretvalue123\nDB_PASSWORD=hunter2", { enabled: true, maxChars: 300, redact: true }, "/w");
+  assert.equal(out, `Done. API_KEY=${REDACTED} DB_PASSWORD=${REDACTED}`);
+});
+
 test("makeExcerpt hides absolute paths outside cwd and keeps those inside", () => {
   const out = makeExcerpt(
     "edited /work/project/src/a.ts and read /etc/secrets/db.conf",
