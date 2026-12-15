@@ -100,12 +100,28 @@ export function buildEvent(input: BuildEventInput): CaseyEvent {
 
 // One pass, first alternative wins at each position. Every branch starts behind a
 // lookbehind so a token is scanned once (linear time):
-//  1. URLs (scheme://...) are matched whole and left untouched,
-//  2. ~/... and ../... paths are hidden. The branch takes a whole ./ ../ run in one match (no
+//  1. URLs (scheme://...) are matched whole; only file:// URLs are treated as paths,
+//  2. Windows drive paths, %USERPROFILE%-style and $HOME paths are hidden,
+//  3. ~/... and ../... paths are hidden. The branch takes a whole ./ ../ run in one match (no
 //     backtracking, so runs of "./" stay linear); hideRelative decides what to hide,
-//  3. absolute paths are hidden unless they normalize to something inside cwd.
-const PATH_OR_URL =
-  /(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*|(?<![\w.~-])(?:~\/|(?:\.{1,2}\/)+)[\w.@+\/-]*|(?<![\w.~-])\/(?:[\w.@+-]+\/)+[\w.@+-]*/g;
+//  4. absolute paths are hidden unless they normalize to something inside cwd. A path with
+//     >= 2 segments may continue after single spaces while the next word has a "." or "/"
+//     ("/home/bob/my file.txt", "/Users/bob/Library/Application Support/x"); a one-segment
+//     path is hidden only for the known system roots.
+const CONT = String.raw`(?: (?=[\w@+][\w.@+-]*[.\/])[\w.@+\/-]+)*`;
+const WCONT = String.raw`(?: (?=[\w@+][\w.@+-]*[.\\\/])[\w.@+\\\/-]+)*`;
+const PATH_OR_URL = new RegExp(
+  [
+    String.raw`(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*`,
+    String.raw`(?<![\w.~-])[A-Za-z]:[\\\/][\w.@+\\\/-]*${WCONT}`,
+    String.raw`(?<![\w%.~-])%(?:USERPROFILE|HOMEPATH|APPDATA|LOCALAPPDATA)%[\\\/][\w.@+\\\/-]*${WCONT}`,
+    String.raw`(?<![\w$.~-])\$\{?HOME\}?\/[\w.@+\/-]*${CONT}`,
+    String.raw`(?<![\w.~-])(?:~\/|(?:\.{1,2}\/)+)[\w.@+\/-]*`,
+    String.raw`(?<![\w.~-])\/(?:[\w.@+-]+\/)+[\w.@+-]*${CONT}`,
+    String.raw`(?<![\w.~-])\/(?:etc|opt|root|home|Users|var|srv|mnt|tmp)(?![\w.@+\/-])`,
+  ].join("|"),
+  "g",
+);
 
 // Hide a ./ ../ run from its first "../" segment (and the ./ ../ segments right before it),
 // and anything after a doubled slash, which starts an absolute path ("./build//home/x").
@@ -125,19 +141,46 @@ function hideRelative(m: string): string {
   return m.slice(0, i) + "[path]";
 }
 
+const FILE_URL_TRAIL = ")]}>.,;:!?'\"";
+
+// file:// URLs are paths: hidden unless they resolve inside cwd (percent-escapes decoded first).
+function hideFileUrl(m: string, base: string, root: string): string {
+  let end = m.length;
+  while (end > 7 && FILE_URL_TRAIL.includes(m[end - 1] ?? "")) end--;
+  const tail = m.slice(end);
+  let p = m.slice(7, end);
+  if (/^localhost\//i.test(p)) p = p.slice(9);
+  if (!p.startsWith("/")) return `[path]${tail}`;
+  let n: string;
+  try {
+    n = posix.normalize(decodeURIComponent(p));
+  } catch {
+    return `[path]${tail}`;
+  }
+  return n === base || n.startsWith(root) ? m : `[path]${tail}`;
+}
+
 function hidePathsOutside(text: string, cwd: string): string {
   const base = posix.normalize(cwd);
   const root = base.endsWith("/") ? base : `${base}/`;
+  const winCwd = cwd.replace(/\\/g, "/");
+  const winBase = /^[A-Za-z]:\//.test(winCwd) ? posix.normalize(winCwd).toLowerCase() : null;
+  const winRoot = winBase && (winBase.endsWith("/") ? winBase : `${winBase}/`);
   return text.replace(PATH_OR_URL, (m) => {
-    if (m.includes("://")) return m;
-    if (m.startsWith("~")) return "[path]";
+    if (m.includes("://")) return /^file:/i.test(m) ? hideFileUrl(m, base, root) : m;
+    if (m.startsWith("~") || m.startsWith("$") || m.startsWith("%")) return "[path]";
     if (m.startsWith(".")) return hideRelative(m);
+    if (m[1] === ":") {
+      const n = posix.normalize(m.replace(/\\/g, "/")).toLowerCase();
+      return winBase && (n === winBase || n.startsWith(winRoot ?? "")) ? m : "[path]";
+    }
     const n = posix.normalize(m);
     return n === base || n.startsWith(root) ? m : "[path]";
   });
 }
 
 const EXCERPT_SCAN_BASE = 8192;
+const WHITESPACE = /\s/;
 
 /**
  * Short, single-line excerpt. Redaction runs before truncation so a secret
@@ -151,7 +194,11 @@ export function makeExcerpt(text: string | undefined | null, opts: ExcerptOption
   const limit = EXCERPT_SCAN_BASE + Math.max(0, opts.maxChars) * 20;
   let head = trimmed.slice(0, limit);
   // A cut may split a secret token; drop the trailing partial word so no fragment reaches redaction.
-  if (trimmed.length > limit) head = head.replace(/\S+$/, "");
+  if (trimmed.length > limit) {
+    let i = head.length;
+    while (i > 0 && !WHITESPACE.test(head[i - 1] ?? "")) i--;
+    head = head.slice(0, i);
+  }
   if (!head) return null;
   let out = (opts.redact ? redact(head) : head).replace(/\s+/g, " ").trim();
   if (!out) return null;

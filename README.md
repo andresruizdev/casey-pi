@@ -62,7 +62,7 @@ All fields are optional. Invalid values fall back to the default and are reporte
 | `enabled` | `true` | Master switch. |
 | `host` | machine hostname | Name reported in every event. |
 | `webhookUrl` | `null` | Destination. **HTTPS is required.** |
-| `secretFile` | `null` | File holding the shared secret (`~` is expanded). |
+| `secretFile` | `null` | File holding the shared secret (`~` is expanded; a relative path is resolved against `agentDir`). |
 | `events.settled` | `true` | Send `session.settled`. |
 | `events.waiting` | `true` | Send `session.waiting`. |
 | `events.error` | `true` | Send `session.error`. |
@@ -72,7 +72,7 @@ All fields are optional. Invalid values fall back to the default and are reporte
 | `excerpt.maxChars` | `300` | Excerpt length limit. |
 | `excerpt.redact` | `true` | Redact secrets and outside paths in the excerpt. |
 | `debounceSeconds` | `20` | Quiet time before `session.settled` is sent. |
-| `rateLimit.perMinute` | `10` | Global sends per minute. |
+| `rateLimit.perMinute` | `10` | Sends per minute per process (each Gentle Shell session runs in its own process). |
 | `rateLimit.perSessionPerMinute` | `4` | Sends per minute per session. |
 | `retry.maxAttempts` | `5` | Attempts before a warning is logged. |
 | `retry.baseMs` | `1000` | First backoff delay (doubles each attempt). |
@@ -80,6 +80,11 @@ All fields are optional. Invalid values fall back to the default and are reporte
 | `outbox.maxItems` | `200` | Max queued events per session. |
 | `timeoutMs` | `5000` | Network timeout per request. |
 | `dryRun` | `false` | Write payloads to `casey.log` instead of sending. No URL or secret needed. |
+
+Invalid values are reported in `casey.log` and never make Casey send more than intended:
+
+- A switch that is not a JSON boolean (for example `"false"` as a string) **fails closed**: `enabled`, `excerpt.enabled` and `events.*` become `false`, `excerpt.redact` and `dryRun` become `true`.
+- Numbers have upper bounds; a value outside its range falls back to the default: `timeoutMs` ≤ 60000, `debounceSeconds` ≤ 3600, `excerpt.maxChars` ≤ 2000, `outbox.maxItems` ≤ 10000, `rateLimit.*` ≤ 1000, `retry.maxAttempts` ≤ 100, `retry.baseMs` and `retry.maxMs` ≤ 3600000 (a `baseMs` above `maxMs` is reduced to `maxMs`).
 
 Tip: start with `"dryRun": true` (or `CASEY_DRY_RUN=1`) and inspect `<agentDir>/casey/casey.log`.
 
@@ -132,8 +137,9 @@ The extension never asks the agent to continue and never blocks a turn.
 Only metadata plus an optional excerpt of at most 300 characters (the last assistant message, or the error message for `session.error`) is sent. Prompt titles are truncated to 200 characters. The excerpt, the prompt title and the session title all go through the same redaction and path hiding.
 
 - **Never sent:** tool output, diffs, file contents, environment variables, full long messages, prompt options.
-- **Redacted** (before truncation): private key blocks (including PGP), `sk-` / `sk-ant-` keys, GitHub tokens, AWS access key ids, Slack `xox*` tokens, Google `AIza` keys, `Bearer` tokens (any case), passwords inside URLs (`scheme://user:[REDACTED]@host`), sensitive `key: value` / `key=value` pairs (password, secret, token, api key, access key, private key, auth), and `.env`-style `KEY=value` lines, also when quoted in Markdown lists or blockquotes.
-- **Paths:** absolute paths outside the session `cwd` (after resolving `..`), `~/...` and `../...` paths are replaced by `[path]`. URLs are left intact.
+- **Redacted** (before truncation): private key blocks (including PGP), `sk-` / `sk-ant-` keys, Stripe `sk_`/`rk_` keys, GitHub, GitLab `glpat-` and npm `npm_` tokens, AWS access key ids, Slack `xox*` tokens, Google `AIza` keys, JWTs, `Bearer` tokens (any case), URL credentials (`scheme://user:[REDACTED]@host`, also a long token used alone as userinfo), sensitive `key: value` / `key=value` pairs anywhere in the text, including URL query strings and `&`-joined bodies (password, pass, passphrase, secret, token, credential, api key, access key, private key, auth; quoted values up to the closing quote), `--password <value>`-style flags, and `.env`-style `KEY=value` lines, also when quoted in Markdown lists or blockquotes.
+- **Paths:** replaced by `[path]` when they point outside the session `cwd`: absolute paths (after resolving `..`, also with single spaces such as `/home/bob/my file.txt`), `~/...`, `../...`, `$HOME/...`, `%USERPROFILE%\...`, Windows drive paths and `file://` URLs. Bare system roots (`/etc`, `/home`, `/Users`, ...) are hidden too. Other URLs are left intact.
+- **Limits:** redaction is pattern based, so a secret with no known prefix, key name or URL position is not detected. Unquoted values end at whitespace. Path hiding does not cover UNC paths, other single-component paths (`/usr`) or every non-ASCII or trailing-space form. Keep `excerpt.enabled: false` if that is not enough for your data.
 - The local log redacts the same way and always stays valid JSON lines.
 - Set `excerpt.enabled: false` to send no excerpt at all.
 
@@ -193,15 +199,17 @@ export function accept(key, headers, rawBody) {
 
 **Limitation (v0.1):** the outbox of a session that is never resumed is not re-sent by other sessions.
 
+**Retention:** when a session starts, Casey deletes the empty outbox files of other sessions that were not modified in the last hour, and the `state/` files untouched for 30 days whose outbox is empty. A non-empty outbox is never deleted. The sweep looks at most at 1000 entries per directory and never blocks the session.
+
 ## Files written
 
 All under `<agentDir>/casey/`:
 
 | Path | Content |
 |------|---------|
-| `casey.log` | JSON-lines log, redacted; rotates at 1 MiB, keeps 3 files |
+| `casey.log` | JSON-lines log, redacted; rotates at 1 MiB, keeps the live file plus 3 backups (`casey.log.1`-`.3`) |
 | `outbox/*.jsonl` | Pending events, one file per session |
-| `state/*.json` | Per-session `seq` counters |
+| `state/*.json` | Per-session `seq` and `turns` counters |
 
 ## `gs`: read sessions from the command line
 

@@ -5,7 +5,7 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { hostname, homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 export interface CaseyConfig {
   enabled: boolean;
@@ -52,17 +52,33 @@ type Raw = Record<string, unknown>;
 
 const isObject = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
 
-function bool(raw: unknown, fallback: boolean, name: string, issues: string[]): boolean {
+/** Documented upper bounds (keeps timers and AbortSignal.timeout inside their valid ranges). */
+export const MAX = {
+  timeoutMs: 60_000,
+  debounceSeconds: 3600,
+  maxChars: 2000,
+  maxItems: 10_000,
+  rateLimit: 1000,
+  maxAttempts: 100,
+  retryMs: 3_600_000,
+} as const;
+
+/**
+ * Booleans fail closed: an invalid value yields `closed` (false, except for
+ * settings where "on" is the safe state, such as excerpt.redact).
+ */
+function bool(raw: unknown, fallback: boolean, name: string, issues: string[], closed = false): boolean {
   if (raw === undefined) return fallback;
   if (typeof raw === "boolean") return raw;
-  issues.push(`${name} must be a boolean; using ${fallback}`);
-  return fallback;
+  issues.push(`${name} must be a boolean; using ${closed}`);
+  return closed;
 }
 
-function num(raw: unknown, fallback: number, name: string, issues: string[], min = 0): number {
+function num(raw: unknown, fallback: number, name: string, issues: string[], min = 0, max = Infinity): number {
   if (raw === undefined) return fallback;
-  if (typeof raw === "number" && Number.isFinite(raw) && raw >= min) return raw;
-  issues.push(`${name} must be a number >= ${min}; using ${fallback}`);
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= min && raw <= max) return raw;
+  const range = max === Infinity ? `>= ${min}` : `between ${min} and ${max}`;
+  issues.push(`${name} must be a number ${range}; using ${fallback}`);
   return fallback;
 }
 
@@ -79,6 +95,8 @@ function group<T extends Record<string, boolean | number>>(
   name: string,
   issues: string[],
   min = 0,
+  max: Partial<Record<keyof T & string, number>> = {},
+  closed: Partial<Record<keyof T & string, boolean>> = {},
 ): T {
   const src = isObject(raw) ? raw : {};
   if (raw !== undefined && !isObject(raw)) issues.push(`${name} must be an object`);
@@ -86,8 +104,8 @@ function group<T extends Record<string, boolean | number>>(
   for (const key of Object.keys(defaults) as (keyof T & string)[]) {
     const d = defaults[key];
     out[key] = (typeof d === "boolean"
-      ? bool(src[key], d, `${name}.${key}`, issues)
-      : num(src[key], d as number, `${name}.${key}`, issues, min)) as T[typeof key];
+      ? bool(src[key], d, `${name}.${key}`, issues, closed[key] ?? false)
+      : num(src[key], d as number, `${name}.${key}`, issues, min, max[key])) as T[typeof key];
   }
   return out;
 }
@@ -133,19 +151,31 @@ export function loadConfig(opts: { agentDir: string; env?: Env }): LoadedConfig 
   const { raw, broken } = readRaw(join(opts.agentDir, CONFIG_FILE), issues);
 
   const config: CaseyConfig = {
-    enabled: broken ? false : bool(raw.enabled, DEFAULTS.enabled, "enabled", issues),
+    enabled: broken ? false : bool(raw.enabled, DEFAULTS.enabled, "enabled", issues, false),
     host: str(raw.host, DEFAULTS.host, "host", issues) ?? DEFAULTS.host,
     webhookUrl: str(raw.webhookUrl, null, "webhookUrl", issues),
     secretFile: str(raw.secretFile, null, "secretFile", issues),
     events: group(raw.events, DEFAULTS.events, "events", issues),
-    excerpt: group(raw.excerpt, DEFAULTS.excerpt, "excerpt", issues),
-    debounceSeconds: num(raw.debounceSeconds, DEFAULTS.debounceSeconds, "debounceSeconds", issues),
-    rateLimit: group(raw.rateLimit, DEFAULTS.rateLimit, "rateLimit", issues, 1),
-    retry: group(raw.retry, DEFAULTS.retry, "retry", issues, 1),
-    outbox: group(raw.outbox, DEFAULTS.outbox, "outbox", issues, 1),
-    timeoutMs: num(raw.timeoutMs, DEFAULTS.timeoutMs, "timeoutMs", issues, 1),
-    dryRun: bool(raw.dryRun, DEFAULTS.dryRun, "dryRun", issues),
+    excerpt: group(raw.excerpt, DEFAULTS.excerpt, "excerpt", issues, 0, { maxChars: MAX.maxChars }, { redact: true }),
+    debounceSeconds: num(raw.debounceSeconds, DEFAULTS.debounceSeconds, "debounceSeconds", issues, 0, MAX.debounceSeconds),
+    rateLimit: group(raw.rateLimit, DEFAULTS.rateLimit, "rateLimit", issues, 1, {
+      perMinute: MAX.rateLimit,
+      perSessionPerMinute: MAX.rateLimit,
+    }),
+    retry: group(raw.retry, DEFAULTS.retry, "retry", issues, 1, {
+      maxAttempts: MAX.maxAttempts,
+      baseMs: MAX.retryMs,
+      maxMs: MAX.retryMs,
+    }),
+    outbox: group(raw.outbox, DEFAULTS.outbox, "outbox", issues, 1, { maxItems: MAX.maxItems }),
+    timeoutMs: num(raw.timeoutMs, DEFAULTS.timeoutMs, "timeoutMs", issues, 1, MAX.timeoutMs),
+    // An invalid dryRun fails closed to true: never send real traffic by mistake.
+    dryRun: bool(raw.dryRun, DEFAULTS.dryRun, "dryRun", issues, true),
   };
+  if (config.retry.baseMs > config.retry.maxMs) {
+    issues.push(`retry.baseMs must not exceed retry.maxMs; using ${config.retry.maxMs}`);
+    config.retry.baseMs = config.retry.maxMs;
+  }
 
   const enabled = envBool(env.CASEY_ENABLED);
   if (enabled !== undefined && !broken) config.enabled = enabled;
@@ -157,7 +187,8 @@ export function loadConfig(opts: { agentDir: string; env?: Env }): LoadedConfig 
   let secret: string | null = env.CASEY_WEBHOOK_SECRET?.trim() || null;
   if (!secret && config.secretFile) {
     try {
-      const secretPath = expandHome(config.secretFile);
+      const expanded = expandHome(config.secretFile);
+      const secretPath = isAbsolute(expanded) ? expanded : join(opts.agentDir, expanded);
       secret = readFileSync(secretPath, "utf8").trim() || null;
       if (!secret) issues.push("secretFile is empty");
       if ((statSync(secretPath).mode & 0o077) !== 0) issues.push("secretFile should have permissions 0600");

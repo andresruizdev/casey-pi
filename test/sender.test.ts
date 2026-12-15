@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, type CaseyConfig } from "../src/config.ts";
@@ -67,7 +67,15 @@ async function until(cond: () => boolean, ms = 2000) {
   }
 }
 
-const tmp = () => mkdtempSync(join(tmpdir(), "casey-sender-"));
+const made: string[] = [];
+const tmp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "casey-sender-"));
+  made.push(dir);
+  return dir;
+};
+after(() => {
+  for (const d of made) rmSync(d, { recursive: true, force: true });
+});
 
 // --- pure helpers -----------------------------------------------------------
 
@@ -451,4 +459,25 @@ test("S19: rate-limited items are deferred in one pass with a single outbox writ
   } finally {
     proto.persist = original;
   }
+});
+
+test("S9: stop() during an awaiting flush wins: nothing is sent or rescheduled afterwards", async () => {
+  const calls: string[] = [];
+  const hang = (async (_u: string | URL | Request, init?: RequestInit) => {
+    calls.push(JSON.parse(String(init?.body)).id);
+    return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+  }) as typeof fetch;
+  const sender = createSender({ config: config({ timeoutMs: 5000 }), secret: SECRET, dir: tmp(), log: memoryLog(), fetch: hang });
+  sender.enqueue(event(1));
+  await until(() => calls.length === 1);
+  const flushing = sender.flush(2000);
+  await sleep(10);
+  sender.stop();
+  await flushing;
+  await sleep(100);
+  assert.equal(calls.length, 1);
+  sender.enqueue(event(2));
+  await sleep(50);
+  assert.equal(calls.length, 1);
+  assert.equal(sender.pending, 2);
 });

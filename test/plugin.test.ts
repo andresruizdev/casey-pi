@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, type CaseyConfig, type LoadedConfig } from "../src/config.ts";
@@ -8,6 +8,16 @@ import type { CaseyEvent } from "../src/payload.ts";
 import type { Sender } from "../src/sender.ts";
 import { createCasey, type CaseyContext } from "../src/plugin.ts";
 import type { Logger } from "../src/log.ts";
+
+const made: string[] = [];
+const tmpBase = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "casey-plugin-"));
+  made.push(dir);
+  return dir;
+};
+after(() => {
+  for (const d of made) rmSync(d, { recursive: true, force: true });
+});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const quietLog: Logger = { info() {}, warn() {}, error() {} };
@@ -18,7 +28,7 @@ interface FakeSender extends Sender {
   sessionIds: string[];
 }
 
-function setup(over: Partial<CaseyConfig> = {}, opts: { sendable?: boolean; baseDir?: string } = {}) {
+function setup(over: Partial<CaseyConfig> = {}, opts: { sendable?: boolean; baseDir?: string; now?: () => number } = {}) {
   const config: CaseyConfig = { ...DEFAULTS, host: "test-host", debounceSeconds: 0.03, dryRun: true, ...over };
   const loaded: LoadedConfig = { config, secret: null, sendable: opts.sendable ?? true, issues: [] };
   const sent: CaseyEvent[] = [];
@@ -38,8 +48,9 @@ function setup(over: Partial<CaseyConfig> = {}, opts: { sendable?: boolean; base
   };
   const casey = createCasey({
     loaded,
-    baseDir: opts.baseDir ?? mkdtempSync(join(tmpdir(), "casey-plugin-")),
+    baseDir: opts.baseDir ?? tmpBase(),
     log: quietLog,
+    now: opts.now,
     makeSender: (sessionId) => {
       sessionIds.push(sessionId);
       return sender;
@@ -224,7 +235,7 @@ test("session_shutdown sends pending settled events and flushes for at most 1 s"
 });
 
 test("seq grows per session and survives a restart", () => {
-  const baseDir = mkdtempSync(join(tmpdir(), "casey-plugin-"));
+  const baseDir = tmpBase();
   const first = setup({}, { baseDir });
   first.casey.uiPromptStart({ kind: "confirm" }, ctx());
   first.casey.uiPromptStart({ kind: "confirm" }, ctx());
@@ -282,7 +293,7 @@ test("S15: turns are snapshotted when the settle is scheduled, not when it fires
 });
 
 test("S20: turns persist per session next to seq and keep growing across restarts", async () => {
-  const baseDir = mkdtempSync(join(tmpdir(), "casey-plugin-"));
+  const baseDir = tmpBase();
   const first = setup({}, { baseDir });
   const c = ctx();
   await settle(first.casey, c, "completed", assistant("a"));
@@ -298,7 +309,7 @@ test("S20: turns persist per session next to seq and keep growing across restart
 });
 
 test("S20: an existing {seq} state file still loads (turns start at 0)", async () => {
-  const baseDir = mkdtempSync(join(tmpdir(), "casey-plugin-"));
+  const baseDir = tmpBase();
   mkdirSync(join(baseDir, "state"), { recursive: true });
   writeFileSync(join(baseDir, "state", "sess-1.json"), JSON.stringify({ seq: 7 }));
   const { casey, sender } = setup({}, { baseDir });
@@ -306,4 +317,25 @@ test("S20: an existing {seq} state file still loads (turns start at 0)", async (
   await sleep(100);
   assert.equal(sender.sent[0]!.seq, 8);
   assert.equal(sender.sent[0]!.turns, 1);
+});
+
+test("S11: session_start removes empty outboxes of other sessions and stale state, keeping non-empty outboxes", () => {
+  const baseDir = tmpBase();
+  mkdirSync(join(baseDir, "outbox"), { recursive: true });
+  mkdirSync(join(baseDir, "state"), { recursive: true });
+  writeFileSync(join(baseDir, "outbox", "gone.jsonl"), "");
+  writeFileSync(join(baseDir, "outbox", "full.jsonl"), '{"x":1}\n');
+  writeFileSync(join(baseDir, "state", "gone.json"), "{}");
+  writeFileSync(join(baseDir, "state", "full.json"), "{}");
+  const { casey } = setup({}, { baseDir, now: () => Date.now() + 31 * 24 * 60 * 60 * 1000 });
+  casey.sessionStart({ reason: "startup" }, ctx());
+  assert.equal(existsSync(join(baseDir, "outbox", "gone.jsonl")), false);
+  assert.equal(existsSync(join(baseDir, "state", "gone.json")), false);
+  assert.equal(existsSync(join(baseDir, "outbox", "full.jsonl")), true);
+  assert.equal(existsSync(join(baseDir, "state", "full.json")), true);
+});
+
+test("S11: cleanup never makes session_start throw", () => {
+  const { casey } = setup({}, { baseDir: "/nonexistent/casey-base", now: () => { throw new Error("clock"); } });
+  assert.doesNotThrow(() => casey.sessionStart({ reason: "startup" }, ctx()));
 });

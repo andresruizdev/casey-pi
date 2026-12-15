@@ -7,6 +7,7 @@ import { basename, join } from "node:path";
 import type { LoadedConfig } from "./config.ts";
 import type { Logger } from "./log.ts";
 import { buildEvent, makeExcerpt, type EventType, type Outcome, type SessionState } from "./payload.ts";
+import { sweepRetention } from "./retention.ts";
 import { createSender, Debouncer, type Sender } from "./sender.ts";
 import { safeName, SeqStore } from "./state.ts";
 import { setStatus, type UiContext } from "./ui.ts";
@@ -26,6 +27,8 @@ export interface CaseyDeps {
   baseDir: string;
   log: Logger;
   makeSender?: (sessionId: string) => Sender;
+  /** Clock for retention (tests inject it). */
+  now?: () => number;
 }
 
 interface Run {
@@ -138,7 +141,13 @@ export function createCasey(deps: CaseyDeps) {
       (_event: { reason?: string }, ctx: CaseyContext) => {
         setStatus(ctx, undefined);
         if (!active) return;
-        run(ctx.sessionManager.getSessionId());
+        const sessionId = ctx.sessionManager.getSessionId();
+        run(sessionId);
+        try {
+          sweepRetention({ baseDir: deps.baseDir, currentSessionId: sessionId, now: deps.now });
+        } catch (err) {
+          log.warn("retention cleanup failed", { error: (err as Error).message });
+        }
         if (config.events.started) emit(ctx, "session.started", "idle");
       },
       undefined,
