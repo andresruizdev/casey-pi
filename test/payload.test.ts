@@ -116,3 +116,35 @@ test("makeExcerpt can skip redaction when configured", () => {
   const out = makeExcerpt("AKIAIOSFODNN7EXAMPLE", { enabled: true, maxChars: 300, redact: false }, "/w");
   assert.equal(out, "AKIAIOSFODNN7EXAMPLE");
 });
+
+test("makeExcerpt stays fast on huge whitespace input", () => {
+  const opts = { enabled: true, maxChars: 300, redact: true };
+  for (const input of ["\n".repeat(200_000), "   \n".repeat(50_000)]) {
+    const t = performance.now();
+    makeExcerpt(input, opts, "/work/project");
+    assert.ok(performance.now() - t < 100, "makeExcerpt too slow");
+  }
+});
+
+test("makeExcerpt redacts the excerpt of a very long text", () => {
+  const opts = { enabled: true, maxChars: 300, redact: true };
+  const text = `\n\n  TOKEN=supersecret\nresult ok\n${"word ".repeat(100_000)}`;
+  const out = makeExcerpt(text, opts, "/work/project");
+  assert.ok(out && out.startsWith(`TOKEN=${REDACTED} result ok`));
+  assert.ok(out.length <= 300);
+});
+
+test("makeExcerpt never leaks a token fragment cut by the scan cap", () => {
+  const opts = { enabled: true, maxChars: 300, redact: true };
+  const cap = 8192 + 300 * 20;
+  const a = makeExcerpt("done" + " ".repeat(cap - 4 - 15) + "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", opts, "/w");
+  assert.ok(a && !a.includes("sk-ant"));
+  const b = makeExcerpt("ok" + "\n".repeat(cap - 12) + "ghp_abcdefghijklmnopqrstuvwxyz0123456789", opts, "/w");
+  assert.ok(b && !b.includes("ghp_"));
+  const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  for (let cut = 1; cut <= token.length + 1; cut++) {
+    const pad = cap - 2 - cut;
+    const out = makeExcerpt("ok" + " ".repeat(pad) + token, opts, "/w");
+    assert.ok(out && !out.includes("ghp"), `leak at cut ${cut}: ${out}`);
+  }
+});

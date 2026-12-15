@@ -32,7 +32,26 @@ test("redacts .env style assignments", () => {
   );
 });
 
+test("redacts .env lines indented with any non-newline whitespace", () => {
+  for (const indent of [" ", "\t", " ", "\f", "\v", "　"]) {
+    assert.equal(redact(`x\n${indent}API_KEY=s3cr3tvalue`), `x\n${indent}API_KEY=${REDACTED}`, JSON.stringify(indent));
+  }
+});
+
 test("leaves ordinary text untouched", () => {
   const text = "Listo: apliqué la migración y corrí los tests (42 pasan).";
   assert.equal(redact(text), text);
+});
+
+test("redact is linear on long whitespace/newline runs", () => {
+  for (const input of ["\n".repeat(200_000), "   \n".repeat(50_000), `${" ".repeat(200_000)}\n`]) {
+    const t = performance.now();
+    redact(input);
+    assert.ok(performance.now() - t < 100, "redact too slow");
+  }
+});
+
+test("still redacts indented and exported .env lines", () => {
+  assert.equal(redact("  export API_KEY=abc123"), `  export API_KEY=${REDACTED}`);
+  assert.equal(redact("\n\n  FOO=bar"), `\n\n  FOO=${REDACTED}`);
 });

@@ -26,7 +26,12 @@ const RULES: Rule[] = [
   // Bearer tokens: keep the scheme, hide the credential.
   { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/g, replace: `Bearer ${REDACTED}` },
   // .env style assignments: KEY=value at line start (optionally exported).
-  { pattern: /^(\s*(?:export\s+)?[A-Z][A-Z0-9_]*=)\S.*$/gm, replace: `$1${REDACTED}` },
+  // Whitespace that cannot cross a line: \s would span newlines and rescan runs (quadratic),
+  // while [ \t] alone would miss NBSP, \f, \v and other Unicode spaces.
+  {
+    pattern: /^([^\S\r\n\u2028\u2029]*(?:export[^\S\r\n\u2028\u2029]+)?[A-Z][A-Z0-9_]*=)\S.*$/gm,
+    replace: `$1${REDACTED}`,
+  },
 ];
 
 export function redact(text: string): string {

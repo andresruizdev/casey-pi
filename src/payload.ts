@@ -100,6 +100,8 @@ function hidePathsOutside(text: string, cwd: string): string {
   return text.replace(ABSOLUTE_PATH, (p) => (p === cwd || p.startsWith(root) ? p : "[path]"));
 }
 
+const EXCERPT_SCAN_BASE = 8192;
+
 /**
  * Short, single-line excerpt. Redaction runs before truncation so a secret
  * cut in half can never slip through.
@@ -107,7 +109,14 @@ function hidePathsOutside(text: string, cwd: string): string {
 export function makeExcerpt(text: string | undefined | null, opts: ExcerptOptions, cwd: string): string | null {
   if (!opts.enabled || !text) return null;
   // Redact the raw text first: line-anchored rules (.env) need the original newlines.
-  let out = (opts.redact ? redact(text) : text).replace(/\s+/g, " ").trim();
+  // Bound the work: only the head can reach the excerpt, and agent output is uncapped.
+  const trimmed = text.trimStart();
+  const limit = EXCERPT_SCAN_BASE + Math.max(0, opts.maxChars) * 20;
+  let head = trimmed.slice(0, limit);
+  // A cut may split a secret token; drop the trailing partial word so no fragment reaches redaction.
+  if (trimmed.length > limit) head = head.replace(/\S+$/, "");
+  if (!head) return null;
+  let out = (opts.redact ? redact(head) : head).replace(/\s+/g, " ").trim();
   if (!out) return null;
   if (opts.redact) out = hidePathsOutside(out, cwd);
   return cut(out, opts.maxChars);
