@@ -24,12 +24,12 @@ Source: private `PLAN.md` (gitignored), sections §5, §8, §9.1, §12.2. Quotes
 
 | ID | Specs | Route | Commit |
 |----|-------|-------|--------|
-| T1 Scaffold package (package.json, tsconfig, typecheck + test scripts) | S11, S13 | inline | — |
-| T2 Pure core: redact, payload, sign | S5, S6, S9, S14 | inline, test-first | — |
-| T3 Config loader (file + env + secretFile, 0600 check) | S8 | inline, test-first | — |
-| T4 Sender: debounce, rate limit, retry/backoff, timeout, outbox, dryRun, log | S4, S6, S7, S12, S13 | inline, test-first | — |
-| T5 Extension wiring (events → state → sender, UI guards) | S1–S4, S10 | inline, test-first | — |
-| T6 README install/config docs + local webhook receiver for manual verification | S1, S6, S8 | inline | — |
+| T1 Scaffold package (package.json, tsconfig, typecheck + test scripts) | S11, S13 | inline | ecf3478 ✓ |
+| T2 Pure core: redact, payload, sign | S5, S6, S9, S14 | inline, test-first | 9d3f77a ✓ |
+| T3 Config loader (file + env + secretFile, 0600 check) | S8 | inline, test-first | 74956bd ✓ |
+| T4 Sender: debounce, rate limit, retry/backoff, timeout, outbox, dryRun, log | S4, S6, S7, S12, S13 | inline, test-first | 50f79d4 ✓ |
+| T5 Extension wiring (events → state → sender, UI guards) + local receiver and e2e script | S1–S4, S10 | inline, test-first | a1ff15e ✓ |
+| T6 README install/config/security docs | S1, S6, S8 | gentle-ai-worker (context backstop) | see log L8 ✓ |
 
 ## Log
 
@@ -37,3 +37,7 @@ Source: private `PLAN.md` (gitignored), sections §5, §8, §9.1, §12.2. Quotes
 - **L2** (user decisions): start with F2 plugin v0.1; license MIT; payload = metadata + redacted excerpt (Q6); workflow ODD.
 - **L3** (evidence, pi 1.10.0 docs/types): `agent_before_settle` carries `outcome` (skipped on abort); `agent_settled` = `{aborted}`; `ui_prompt_start/end` = `{kind, title?}`, not awaited; whether permission approvals fire `ui_prompt_start` is unverified (PLAN V3); handlers may be awaited → enqueue only, send fire-and-forget.
 - **L4** (agent technical decisions, PLAN leaves open): `ts` in UTC; debounce applies to `settled` only, keyed by session, and `error`/`waiting` bypass it; rate-limited events stay queued in the outbox (never dropped silently); outbox = `<agentDir>/casey/outbox.jsonl`, oldest dropped past `maxItems` with a log line; log rotates at 1 MiB keeping 3 files; `turns` = count of `agent_before_settle` runs in the session; `title` falls back to session name, then cwd basename; error excerpt taken from the last assistant message's `errorMessage` in `ctx.sessionManager` entries; no default `webhookUrl`/`secretFile` (no personal defaults); non-HTTPS URL disables sending unless `dryRun`.
+- **L5** (agent decisions, T4): to honor "no se pierde" (S1) together with "máx. 5" (S7), backoff doubles for the first `maxAttempts` failures and then stays at `maxMs`; an event leaves the outbox only when delivered (2xx), rejected (non-retryable 4xx or a 3xx redirect, never followed) or dropped as the oldest past `maxItems` — each logged. 408/429/5xx/network/timeout are retried. One sequential worker sends in order. `dryRun` writes the payload to `casey.log` (stdout would corrupt RPC mode).
+- **L6** (agent decision, T5; supersedes the L4 outbox path): Gentle Shell runs one process per session, so a shared outbox file would be clobbered and double-sent. Outbox is per session (`<agentDir>/casey/outbox/<sessionId>.jsonl`) and `seq` is persisted per session (`<agentDir>/casey/state/<sessionId>.json`); the rate limit is per process. Events loaded from a previous process are due immediately. Known v0.1 limitation: an outbox whose session is never resumed is not re-sent by other sessions.
+- **L7** (evidence, T5): `npm run e2e` runs real pi 1.10.0 with a mock OpenAI-compatible provider and a local HTTPS receiver (self-signed cert): one signed `session.settled` (outcome completed, excerpt redacted), `session.error` on provider failure, nothing accepted while the gateway returns 503, then both events delivered once after recovery with seq 1,2 on resume, and no secret in the log — 13/13 PASS. Unit suite 66/66, typecheck clean. Not covered: "el agente nunca se frena (medido)" beyond handler-level tests, "firma inválida es rechazada por el gateway" (gateway is F5; the reference receiver rejects it), and S2's `session.waiting` for permission approvals (PLAN V3, needs a real Gentle Shell host).
+- **L8** (T6): README rewritten by gentle-ai-worker (210 lines) and reviewed against src/ by the parent; covers S1 (events, payload, delivery), S6 (webhook security), S8 (configuration); no personal data.

@@ -1,8 +1,209 @@
 # casey-pi
 
-**Casey for Grok Bot** — a pi / Gentle Shell extension that lets the Grok Bot agent (Casey) follow Gentle Shell sessions running on a remote host.
+**Casey for Grok Bot** — a pi / Gentle Shell extension that reports what your coding sessions are doing. When a session finishes, hits an error, or waits for your decision, the extension sends an HMAC-signed webhook POST to a gateway you configure, so a remote agent (Casey) can follow sessions running on a host.
 
-> Status: early development. Not ready for use yet.
+**Status:** v0.1, phase F2 — `settled`, `waiting` and `error` notifications, with config, local log and a persistent outbox.
+
+## Requirements
+
+- Node.js >= 22.19
+- pi (Gentle Shell) >= 1.10.0
+
+## Install
+
+```sh
+# Quick try, for the current run only
+pi -e ./casey-pi
+
+# Install from a local checkout
+pi install ./casey-pi
+
+# Once published
+pi install git:github.com/andresruizdev/casey-pi@v0.1.0
+```
+
+The extension is inert until a webhook URL and a shared secret are configured (see below). Problems are written to the local log, never surfaced as agent errors.
+
+## Configuration
+
+Config file: `<agentDir>/casey.json`, where `agentDir` is `$PI_CODING_AGENT_DIR` or `~/.pi/agent`. Keep it at mode `0600`; a looser mode logs a warning. An invalid file disables Casey.
+
+Environment variables override the file:
+
+| Variable | Overrides |
+|----------|-----------|
+| `CASEY_ENABLED` | `enabled` (`0`/`false`/`no`/`off` disable) |
+| `CASEY_WEBHOOK_URL` | `webhookUrl` |
+| `CASEY_WEBHOOK_SECRET` | the value read from `secretFile` |
+| `CASEY_HOST` | `host` |
+| `CASEY_DRY_RUN` | `dryRun` |
+
+**Prefer `secretFile` over `CASEY_WEBHOOK_SECRET`.** An agent launched by a service manager (or a desktop app) may not inherit your shell exports, while a file is always readable. The secret is never logged or sent; it is only the HMAC key.
+
+### Example
+
+```json
+{
+  "host": "my-host",
+  "webhookUrl": "https://gateway.example.com/hooks/casey",
+  "secretFile": "~/.config/casey/secret",
+  "events": { "started": false, "resumed": false }
+}
+```
+
+Put the shared value in the file named by `secretFile` and restrict both files (`chmod 600`).
+
+### Fields
+
+All fields are optional. Invalid values fall back to the default and are reported in the log.
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `enabled` | `true` | Master switch. |
+| `host` | machine hostname | Name reported in every event. |
+| `webhookUrl` | `null` | Destination. **HTTPS is required.** |
+| `secretFile` | `null` | File holding the shared secret (`~` is expanded). |
+| `events.settled` | `true` | Send `session.settled`. |
+| `events.waiting` | `true` | Send `session.waiting`. |
+| `events.error` | `true` | Send `session.error`. |
+| `events.started` | `false` | Send `session.started`. |
+| `events.resumed` | `false` | Send `session.resumed`. |
+| `excerpt.enabled` | `true` | Include a short text excerpt. |
+| `excerpt.maxChars` | `300` | Excerpt length limit. |
+| `excerpt.redact` | `true` | Redact secrets and outside paths in the excerpt. |
+| `debounceSeconds` | `20` | Quiet time before `session.settled` is sent. |
+| `rateLimit.perMinute` | `10` | Global sends per minute. |
+| `rateLimit.perSessionPerMinute` | `4` | Sends per minute per session. |
+| `retry.maxAttempts` | `5` | Attempts before a warning is logged. |
+| `retry.baseMs` | `1000` | First backoff delay (doubles each attempt). |
+| `retry.maxMs` | `60000` | Backoff ceiling. |
+| `outbox.maxItems` | `200` | Max queued events per session. |
+| `timeoutMs` | `5000` | Network timeout per request. |
+| `dryRun` | `false` | Write payloads to `casey.log` instead of sending. No URL or secret needed. |
+
+Tip: start with `"dryRun": true` (or `CASEY_DRY_RUN=1`) and inspect `<agentDir>/casey/casey.log`.
+
+## Events
+
+| Type | When | Timing |
+|------|------|--------|
+| `session.settled` | The agent finished; `outcome` is `completed` or `aborted`. | Debounced (`debounceSeconds`, default 20 s) |
+| `session.error` | The turn ended with an error. The excerpt is the error message. | Immediate |
+| `session.waiting` | The session asks for a decision; carries the prompt `kind` and `title` (no options). | Immediate |
+| `session.resumed` | The prompt was answered. Opt-in (`events.resumed`). | Immediate |
+| `session.started` | A session started. Opt-in (`events.started`). | Immediate |
+
+Open question: whether Gentle Shell permission approvals fire `ui_prompt_start` (and therefore `session.waiting`) is **not verified yet**.
+
+The extension never asks the agent to continue and never blocks a turn.
+
+## Payload
+
+`POST` with `Content-Type: application/json`, schema `casey.event/1`:
+
+```json
+{
+  "schema": "casey.event/1",
+  "id": "3f0c9a52-6d1e-4c9b-8a57-2f1d7e4b9c10",
+  "seq": 7,
+  "ts": "2026-01-15T10:32:08.120Z",
+  "host": "my-host",
+  "type": "session.waiting",
+  "session": {
+    "piId": "a1b2c3d4",
+    "relayId": null,
+    "file": "/home/user/.pi/agent/sessions/example.jsonl",
+    "title": "my-project",
+    "cwd": "/home/user/projects/my-project"
+  },
+  "state": "waiting",
+  "outcome": null,
+  "prompt": { "kind": "confirm", "title": "Allow running the tests?" },
+  "request": null,
+  "excerpt": null,
+  "turns": 3
+}
+```
+
+`id` is a UUID and `seq` increases per session, so receivers can deduplicate. `state` is one of `working`, `idle`, `waiting`, `error`. `outcome` is `completed`, `error`, `aborted` or `null`.
+
+### Privacy
+
+Only metadata plus an optional excerpt of at most 300 characters (the last assistant message, or the error message for `session.error`) is sent. Prompt titles are truncated to 200 characters.
+
+- **Never sent:** tool output, diffs, file contents, environment variables, full long messages, prompt options.
+- **Redacted** (before truncation): private key blocks, `sk-` / `sk-ant-` keys, GitHub tokens, AWS access key ids, `Bearer` tokens, and `.env`-style `KEY=value` lines.
+- **Paths:** absolute paths outside the session `cwd` are replaced by `[path]` in the excerpt.
+- Set `excerpt.enabled: false` to send no excerpt at all.
+
+## Webhook security (for receivers)
+
+Every request carries:
+
+| Header | Value |
+|--------|-------|
+| `X-Casey-Timestamp` | Unix seconds |
+| `X-Casey-Event-Id` | Event UUID |
+| `X-Casey-Signature` | `sha256=<hex>` |
+
+The signature is `HMAC-SHA256(key, timestamp + "." + rawBody)`, where the key is the shared secret. A receiver must:
+
+1. Verify the signature over the **raw** body, using a constant-time comparison.
+2. Reject timestamps more than 5 minutes from now.
+3. Reject (or ignore) event ids it has already processed.
+4. Answer `2xx` once the event is accepted.
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+const seen = new Set(); // use a persistent, expiring store in production
+
+export function accept(key, headers, rawBody) {
+  const ts = headers["x-casey-timestamp"];
+  const sig = headers["x-casey-signature"] ?? "";
+  if (!ts || Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
+  const expected = `sha256=${createHmac("sha256", key).update(`${ts}.${rawBody}`).digest("hex")}`;
+  if (expected.length !== sig.length) return false;
+  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) return false;
+  const id = headers["x-casey-event-id"];
+  if (!id || seen.has(id)) return false;
+  seen.add(id);
+  return true;
+}
+```
+
+`src/sign.ts` exports `verify(key, headers, body)`, which does the signature and age checks. `scripts/receiver.ts` is a small reference receiver.
+
+## Delivery guarantees
+
+- Events go to a per-session outbox on disk (`<agentDir>/casey/outbox/<session>.jsonl`) before sending, so they survive an agent restart. Resuming a session re-sends what is left.
+- A single background worker sends in order, with a 5 s timeout by default. It never blocks the agent, and handler errors are caught and logged.
+- Retries use exponential backoff (1 s up to 60 s) on network errors, timeouts, `408`, `429` and `5xx`. After `retry.maxAttempts` a warning is logged and the event stays queued, retried at the maximum delay.
+- `2xx` removes the event. Other `4xx` and any `3xx` (redirects are not followed) count as rejected: the event is dropped and logged.
+- When the outbox exceeds `outbox.maxItems`, the oldest events are dropped and logged.
+- On shutdown, pending debounced events are enqueued and delivery gets at most 1 s.
+
+**Limitation (v0.1):** the outbox of a session that is never resumed is not re-sent by other sessions.
+
+## Files written
+
+All under `<agentDir>/casey/`:
+
+| Path | Content |
+|------|---------|
+| `casey.log` | JSON-lines log, redacted; rotates at 1 MiB, keeps 3 files |
+| `outbox/*.jsonl` | Pending events, one file per session |
+| `state/*.json` | Per-session `seq` counters |
+
+## Development
+
+```sh
+npm install
+npm test            # node --test unit tests
+npm run typecheck   # tsc --noEmit
+npm run e2e         # real pi run against a mock provider and a local HTTPS receiver (needs openssl)
+npm run receiver    # standalone reference receiver
+```
 
 ## License
 
