@@ -203,6 +203,33 @@ All under `<agentDir>/casey/`:
 | `outbox/*.jsonl` | Pending events, one file per session |
 | `state/*.json` | Per-session `seq` counters |
 
+## `gs`: read sessions from the command line
+
+`gs` is a small read-only CLI (no dependencies) over `gentle-shell-server`. It lists sessions, reads their chat and follows them live, on the same machine or over SSH. It never answers approval prompts and never writes to a session. From a checkout run `node bin/gs.ts ...` (or `npm link` to get `gs` on the PATH).
+
+```sh
+gs list [--json]                                  # sessions, state, pi id, messages, title, folder + total
+gs read <id> [--last N] [--full] [--last-text] [--json]
+gs tail <id> [--json]                             # live events until Ctrl+C
+```
+
+- `<id>` is the server id, the pi session id (the `session.piId` of a webhook event), or a unique prefix of either.
+- `read` shows the last 20 turns by default; tool calls and results are one-line summaries unless `--full`. `--last-text` prints only the last assistant text.
+- `tail` prints assistant text, tool start/end, `[agent_end]` / `[agent_settled]`, errors, and approval prompts as `[waiting] <kind>: <title>`; it only reports them.
+- All printed text goes through the same redaction as the webhook payload.
+
+### Remote hosts
+
+```sh
+gs --host user@host [--port 443] [--key ~/.ssh/agent_key] list
+```
+
+Environment equivalents: `GS_HOST`, `GS_SSH_PORT`, `GS_SSH_KEY`. Over SSH, `gs` uses `BatchMode=yes` and `IdentitiesOnly=yes`, reuses one connection per command (`ControlMaster`), and only runs `gentle-shell-server list --json` and `gentle-shell-server rpc <id>` remotely, so it also works behind a forced-command wrapper that allows just those. Only read-only RPC commands are ever sent (`get_state`, `get_messages`, `get_last_assistant_text`, `get_entries`, `get_session_stats`).
+
+Exit codes: `0` ok, `1` usage, `2` session not found or ambiguous, `3` server/SSH error or denied, `4` timeout.
+
+The server lists only the sessions it runs; a `gentle-shell` started directly in a terminal does not appear.
+
 ## Development
 
 ```sh
