@@ -6,6 +6,9 @@
   "author": "Andrés Ruiz",
   "type": "module",
   "private": true,
+  "bin": {
+    "gs": "./bin/gs.ts"
+  },
   "keywords": [
     "pi-package",
     "pi",
@@ -20,6 +23,7 @@
     "node": ">=22.19"
   },
   "files": [
+    "bin/",
     "extensions/",
     "src/",
     "README.md",

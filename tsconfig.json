@@ -13,5 +13,5 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true
   },
-  "include": ["extensions", "src", "test", "scripts"]
+  "include": ["bin", "extensions", "src", "test", "scripts"]
 }
