@@ -5,6 +5,7 @@ import { EXIT, GsError, createTransport, type Transport, type TransportOptions }
 import { runList } from "./list.ts";
 import { runRead } from "./read.ts";
 import { runTail } from "./tail.ts";
+import { runSend } from "./send.ts";
 
 /** Shared by every subcommand. */
 export interface GsContext {
@@ -27,12 +28,18 @@ export interface GsIo {
   stderr(text: string): void;
 }
 
-export const HELP = `gs - read-only access to Gentle Shell sessions
+export const HELP = `gs - access to Gentle Shell sessions (read-only, except send)
 
 Usage:
   gs [options] list                      list sessions (table + total)
   gs [options] read <id> [--last N] [--full] [--last-text]
   gs [options] tail <id>
+  gs [options] send <id> <texto...> [--confirm] [--steer|--follow-up] [--re <requestId>]
+                                    [--timeout <s>] [--no-wait]
+      Sends ONE '[Casey] <texto>' prompt (followUp when the session is streaming) and prints the
+      last assistant text once agent_settled arrives. Without --confirm it only shows what it would
+      send and exits 1. Only on the user's explicit request. Never answers ui requests ([waiting] lines).
+      Default timeout 300 s (exit 4). Use -- before text starting with "-".
 
 Options:
   --host <host>   SSH host (env GS_HOST); without it the server runs locally
@@ -122,7 +129,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
       io.stderr(HELP);
       return EXIT.USAGE;
     }
-    const run = ({ list: runList, read: runRead, tail: runTail } as Record<string, (c: GsContext, a: string[]) => Promise<number>>)[parsed.command];
+    const run = ({ list: runList, read: runRead, tail: runTail, send: runSend } as Record<string, (c: GsContext, a: string[]) => Promise<number>>)[parsed.command];
     if (!run) throw new GsError(EXIT.USAGE, `unknown command: ${parsed.command} (try gs --help)`);
     ctx = makeContext(parsed, env, io);
     return await run(ctx, parsed.rest);

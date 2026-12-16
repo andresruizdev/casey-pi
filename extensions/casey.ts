@@ -25,5 +25,14 @@ export default function casey(pi: ExtensionAPI): void {
   pi.on("agent_settled", (event, ctx) => handlers.agentSettled(event, ctx));
   pi.on("ui_prompt_start", (event, ctx) => handlers.uiPromptStart(event, ctx));
   pi.on("ui_prompt_end", (event, ctx) => handlers.uiPromptEnd(event, ctx));
+  pi.on("input", (event, ctx) => handlers.input(event, ctx));
+  pi.registerCommand("casey", {
+    description: "Pide ayuda a Casey: /casey <texto> (envía el pedido con contexto redactado)",
+    handler: async (args, ctx) => handlers.command(args, ctx),
+  });
+  pi.registerCommand("casey-nota", {
+    description: "Deja una nota de Casey en el chat sin turno del agente: /casey-nota <texto>",
+    handler: async (args, ctx) => handlers.caseyNota(args, ctx, (m, o) => pi.sendMessage(m, o)),
+  });
   pi.on("session_shutdown", (event, ctx) => handlers.sessionShutdown(event, ctx));
 }

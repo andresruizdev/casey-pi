@@ -33,6 +33,23 @@ export interface PromptInfo {
   title: string;
 }
 
+export const REQUEST_TEXT_MAX = 2000;
+export const CONTEXT_MESSAGES = 6;
+export const CONTEXT_MESSAGE_MAX = 300;
+
+export interface RequestContext {
+  cwd: string;
+  title: string;
+  state: SessionState;
+  messages: { role: "user" | "assistant"; text: string }[];
+}
+
+export interface CaseyRequest {
+  id: string;
+  text: string;
+  context: RequestContext;
+}
+
 export interface CaseyEvent {
   schema: typeof SCHEMA;
   id: string;
@@ -44,7 +61,7 @@ export interface CaseyEvent {
   state: SessionState;
   outcome: Outcome | null;
   prompt: PromptInfo | null;
-  request: null;
+  request: CaseyRequest | null;
   excerpt: string | null;
   turns: number;
 }
@@ -61,6 +78,7 @@ export interface BuildEventInput {
   prompt?: PromptInfo | null;
   excerpt?: string | null;
   turns?: number;
+  request?: CaseyRequest | null;
 }
 
 export interface ExcerptOptions {
@@ -92,7 +110,7 @@ export function buildEvent(input: BuildEventInput): CaseyEvent {
     prompt: input.prompt
       ? { kind: input.prompt.kind, title: cut(hidePathsOutside(redact(input.prompt.title), input.session.cwd), PROMPT_TITLE_MAX) }
       : null,
-    request: null,
+    request: input.request ?? null,
     excerpt: input.excerpt ?? null,
     turns: input.turns ?? 0,
   };
@@ -204,4 +222,36 @@ export function makeExcerpt(text: string | undefined | null, opts: ExcerptOption
   if (!out) return null;
   if (opts.redact) out = hidePathsOutside(out, cwd);
   return cut(out, opts.maxChars);
+}
+
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((p: { type?: unknown; text?: unknown }) => p?.type === "text" && typeof p.text === "string")
+    .map((p: { text: string }) => p.text)
+    .join(" ");
+}
+
+/**
+ * Last user/assistant text messages of a session branch, redacted (before cutting) and
+ * limited to cwd paths. Thinking, tool calls and tool results are never read.
+ */
+export function buildContextMessages(entries: unknown, cwd: string): RequestContext["messages"] {
+  const out: RequestContext["messages"] = [];
+  if (!Array.isArray(entries)) return out;
+  const opts: ExcerptOptions = { enabled: true, maxChars: CONTEXT_MESSAGE_MAX, redact: true };
+  for (let i = entries.length - 1; i >= 0 && out.length < CONTEXT_MESSAGES; i--) {
+    const entry = entries[i] as { type?: unknown; message?: { role?: unknown; content?: unknown } } | null;
+    const m = entry?.type === "message" ? entry.message : undefined;
+    if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+    const t = makeExcerpt(textOf(m.content), opts, cwd);
+    if (t) out.push({ role: m.role, text: t });
+  }
+  return out.reverse();
+}
+
+/** Redacted, single-line request text cut to REQUEST_TEXT_MAX. */
+export function requestText(text: string, cwd: string): string {
+  return makeExcerpt(text, { enabled: true, maxChars: REQUEST_TEXT_MAX, redact: true }, cwd) ?? "";
 }
