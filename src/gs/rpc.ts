@@ -66,6 +66,18 @@ export class RpcClient extends EventEmitter {
     if (!READ_ONLY_COMMANDS.includes(command)) {
       return Promise.reject(new GsError(EXIT.USAGE, `command not allowed (gs is read-only): ${JSON.stringify(command)}`));
     }
+    return this.#call(command, params);
+  }
+
+  /**
+   * The only write path besides `request()`: builds exactly one `prompt` record. Use `sendPrompt`
+   * (write.ts). It cannot build any other record type, so `extension_ui_response`/`answer` stay impossible.
+   */
+  submitPrompt(message: string, streamingBehavior?: "steer" | "followUp"): Promise<unknown> {
+    return this.#call("prompt", { message, ...(streamingBehavior ? { streamingBehavior } : {}) });
+  }
+
+  #call(command: string, params: Record<string, unknown>): Promise<unknown> {
     if (this.#dead) return Promise.reject(this.#dead);
     const id = `gs-${this.#nextId++}`;
     return new Promise((resolve, reject) => {
