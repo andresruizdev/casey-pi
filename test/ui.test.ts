@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, type CaseyConfig, type LoadedConfig } from "../src/config.ts";
@@ -57,6 +57,7 @@ function setup(opts: { sendable?: boolean; baseDir?: string; clock?: { t: number
 function ctx(over: Partial<CaseyContext> = {}, id = "sess-1") {
   const notes: [string, string | undefined][] = [];
   const widgets: [string, string[] | undefined][] = [];
+  const widgetOpts: unknown[] = [];
   const statuses: (string | undefined)[] = [];
   const c = Object.assign(
     {
@@ -65,7 +66,10 @@ function ctx(over: Partial<CaseyContext> = {}, id = "sess-1") {
       ui: {
         setStatus: (_k: string, v: string | undefined) => void statuses.push(v),
         notify: (m: string, t?: string) => void notes.push([m, t]),
-        setWidget: (k: string, v: string[] | undefined) => void widgets.push([k, v]),
+        setWidget: (k: string, v: string[] | undefined, o?: unknown) => {
+          widgets.push([k, v]);
+          widgetOpts.push(o);
+        },
       },
       isIdle: () => true,
       sessionManager: {
@@ -76,7 +80,8 @@ function ctx(over: Partial<CaseyContext> = {}, id = "sess-1") {
       },
     },
     over,
-  ) as unknown as CaseyContext & { notes: typeof notes; widgets: typeof widgets; statuses: typeof statuses };
+  ) as unknown as CaseyContext & { notes: typeof notes; widgets: typeof widgets; widgetOpts: unknown[]; statuses: typeof statuses };
+  c.widgetOpts = widgetOpts;
   c.notes = notes;
   c.widgets = widgets;
   c.statuses = statuses;
@@ -310,4 +315,65 @@ test("S5: casey-nota keeps sendMessage with display and no turn (S7)", () => {
   const calls: unknown[][] = [];
   casey.caseyNota("hola", ctx(), (...a: unknown[]) => void calls.push(a));
   assert.deepEqual(calls[0], [{ customType: "casey.nota", content: "[Casey] hola", display: true }, { triggerTurn: false }]);
+});
+
+test("S4: the widget goes below the editor", () => {
+  const { casey } = setup();
+  const c = ctx();
+  casey.command("revisa", c);
+  assert.ok(c.widgetOpts.length > 0);
+  assert.ok(c.widgetOpts.every((o) => (o as { placement?: string })?.placement === "belowEditor"));
+});
+
+test("S6: /casey reanudar warns when the pause file cannot be removed", () => {
+  const { casey, baseDir } = setup();
+  mkdirSync(join(baseDir, "paused"));
+  const c = ctx();
+  casey.command("reanudar", c);
+  assert.equal(c.notes.length, 1);
+  assert.match(c.notes[0]![0], /^Casey: No se pudo reanudar: /);
+  assert.equal(c.notes[0]![1], "warning");
+  assert.doesNotMatch(c.notes[0]![0], /no estaba pausado/);
+});
+
+test("R3: an outcome for another session does not refresh the last context's widget", () => {
+  const { casey, sent, deliver } = setup();
+  const a = ctx({}, "sess-a");
+  const b = ctx({}, "sess-b");
+  casey.command("pedido a", a);
+  casey.command("pedido b", b); // lastCtx is now b
+  const before = b.widgets.length;
+  deliver(sent[0]!, "delivered"); // belongs to sess-a
+  assert.equal(b.widgets.length, before);
+  assert.equal(a.widgets.length, 1);
+  deliver(sent[1]!, "delivered"); // sess-b request refreshes b
+  assert.equal(b.widgets.length, before + 1);
+});
+
+test("S3: the toast throttle boundary is exactly 10 minutes", () => {
+  const { casey, sent, deliver, clock } = setup();
+  const c = ctx();
+  casey.command("uno", c);
+  const errors = () => c.notes.filter((n) => n[1] === "error").length;
+  deliver(sent[0]!, "rejected");
+  clock.t += 10 * 60_000 - 1;
+  deliver(sent[0]!, "rejected");
+  assert.equal(errors(), 1);
+  clock.t += 1;
+  deliver(sent[0]!, "rejected");
+  assert.equal(errors(), 2);
+});
+
+test("S6: skipped automatic events do not consume seq; a request while paused is still sent", () => {
+  const { casey, sent } = setup();
+  const c = ctx();
+  casey.command("pausar", c);
+  casey.uiPromptStart({ kind: "confirm", title: "a" }, c);
+  casey.uiPromptEnd({ kind: "confirm" }, c);
+  assert.equal(sent.length, 0);
+  casey.command("urgente", c);
+  assert.deepEqual(sent.map((e) => [e.type, e.seq]), [["casey.request", 1]]);
+  casey.command("reanudar", c);
+  casey.uiPromptStart({ kind: "confirm", title: "a" }, c);
+  assert.equal(sent.at(-1)!.seq, 2);
 });

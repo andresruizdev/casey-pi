@@ -124,7 +124,7 @@ The extension never asks the agent to continue and never blocks a turn.
   - a status chip (`Casey: N pendiente(s)` / `Casey escribió`); in Desktop it is a chip next to the composer (an icon with a tooltip in narrow panes);
   - while requests are pending, a `casey` widget with up to 6 lines `• <id> <estado> <texto>`; in Desktop it is another chip, in the terminal it shows above the editor;
   - the output of `/casey`, `estado` and `lista` as the command's result card (Desktop) or a notification (terminal);
-  - a toast **only** for real webhook failures (an event rejected, or retries exhausted), at most one every 10 minutes per session;
+  - a toast **only** for real webhook failures (an event rejected, or retries exhausted), at most one every 10 minutes per process (each Gentle Shell session is its own process);
   - `/casey-nota` messages as a `casey.nota` card; in the terminal they get a "Casey" style when `@earendil-works/pi-tui` is available (it always is inside pi). The note is also part of the session's LLM context, so the agent knows what Casey said.
 
 ## Payload

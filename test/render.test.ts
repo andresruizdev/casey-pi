@@ -30,3 +30,14 @@ test("S4: renderer never throws on odd content", async () => {
 test("S4: loadTui resolves null for a missing module instead of throwing", async () => {
   assert.equal(await loadTui("@earendil-works/does-not-exist"), null);
 });
+
+test("S4: wrapped lines of the note keep the bar and fit the width", async () => {
+  const tui = (await loadTui())!;
+  const render = createNoteRenderer(tui);
+  const long = "uno dos tres cuatro cinco seis siete ocho nueve diez once doce";
+  const comp = render({ role: "custom", customType: "casey.nota", content: `[Casey] ${long}`, display: true, timestamp: 0 }, { outputPad: 1 } as never, theme as never)!;
+  const lines = comp.render(24).filter((l) => l.trim() !== "");
+  assert.ok(lines.length > 3, "the body wrapped");
+  for (const l of lines) assert.match(l, /<accent>┃<\/accent>/);
+  assert.equal(lines.map((l) => l.replace(/<[^>]+>/g, "")).join(" ").includes("doce"), true);
+});

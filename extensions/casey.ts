@@ -9,8 +9,18 @@ import { createLogger } from "../src/log.ts";
 import { createCasey } from "../src/plugin.ts";
 import { createNoteRenderer, loadTui } from "../src/render.ts";
 
+export interface RegisterOptions {
+  agentDir?: string;
+  loadTui?: typeof loadTui;
+}
+
 export default async function casey(pi: ExtensionAPI): Promise<void> {
-  const agentDir = resolveAgentDir();
+  await registerCasey(pi);
+}
+
+/** Registers everything synchronously, then the optional TUI renderer once pi-tui resolves. */
+export async function registerCasey(pi: ExtensionAPI, opts: RegisterOptions = {}): Promise<void> {
+  const agentDir = opts.agentDir ?? resolveAgentDir();
   const baseDir = join(agentDir, "casey");
   const log = createLogger(baseDir);
   const loaded = loadConfig({ agentDir });
@@ -27,14 +37,6 @@ export default async function casey(pi: ExtensionAPI): Promise<void> {
   pi.on("ui_prompt_start", (event, ctx) => handlers.uiPromptStart(event, ctx));
   pi.on("ui_prompt_end", (event, ctx) => handlers.uiPromptEnd(event, ctx));
   pi.on("input", (event, ctx) => handlers.input(event, ctx));
-  // Optional TUI card for notes; skipped when pi-tui is unavailable (never fatal).
-  try {
-    const tui = await loadTui();
-    if (tui) pi.registerMessageRenderer("casey.nota", createNoteRenderer(tui) as Parameters<typeof pi.registerMessageRenderer>[1]);
-  } catch (err) {
-    log.warn("note renderer skipped", { error: (err as Error).message });
-  }
-
   pi.registerCommand("casey", {
     description: "Pide ayuda a Casey: /casey <texto> (envía el pedido con contexto redactado) | estado | lista | pausar | reanudar",
     getArgumentCompletions: (prefix) => handlers.completions(prefix),
@@ -45,4 +47,12 @@ export default async function casey(pi: ExtensionAPI): Promise<void> {
     handler: async (args, ctx) => handlers.caseyNota(args, ctx, (m, o) => pi.sendMessage(m, o)),
   });
   pi.on("session_shutdown", (event, ctx) => handlers.sessionShutdown(event, ctx));
+
+  // Optional TUI card for notes; registered last and skipped when pi-tui is unavailable (never fatal).
+  try {
+    const tui = await (opts.loadTui ?? loadTui)();
+    if (tui) pi.registerMessageRenderer("casey.nota", createNoteRenderer(tui) as Parameters<typeof pi.registerMessageRenderer>[1]);
+  } catch (err) {
+    log.warn("note renderer skipped", { error: (err as Error).message });
+  }
 }

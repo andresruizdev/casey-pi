@@ -116,7 +116,7 @@ export function createCasey(deps: CaseyDeps) {
       }
       const ctx = lastCtx;
       if (!ctx) return;
-      if (reqId) refreshWidget(ctx);
+      if (reqId && ctx.sessionManager.getSessionId() === id) refreshWidget(ctx);
       if (outcome !== "delivered" && ctx.hasUI && clock() - lastToastAt >= TOAST_INTERVAL_MS) {
         lastToastAt = clock();
         const why = outcome === "rejected" ? "el webhook lo rechazó" : "se agotaron los reintentos";
@@ -223,6 +223,7 @@ export function createCasey(deps: CaseyDeps) {
       );
     }
     const removed = resume(deps.baseDir);
+    if (!removed && isPaused(deps.baseDir)) return notify(ctx, "Casey: No se pudo reanudar: no se pudo borrar el archivo de pausa.", "warning");
     pausedLogged.clear();
     notify(ctx, removed ? "Casey reanudado en todas las sesiones." : "Casey no estaba pausado.", "info");
   }
@@ -355,10 +356,10 @@ export function createCasey(deps: CaseyDeps) {
       undefined,
     ),
 
-    /** `/casey <texto>`: enqueues a casey.request; synchronous, never awaits the network, never throws. */
     /** Argument completions for `/casey` (the four subcommand keywords). */
     completions: guard("completions", (prefix: string) => completions(prefix), null as ReturnType<typeof completions>),
 
+    /** `/casey <texto>`: enqueues a casey.request; synchronous, never awaits the network, never throws. */
     command: guard(
       "casey_command",
       (args: string, ctx: CaseyContext): void => {

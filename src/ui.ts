@@ -10,7 +10,7 @@ export interface UiContext {
   hasUI: boolean;
   ui: {
     setStatus(key: string, text: string | undefined): void;
-    setWidget?(key: string, content: string[] | undefined): void;
+    setWidget?(key: string, content: string[] | undefined, options?: { placement?: "aboveEditor" | "belowEditor" }): void;
     notify?(message: string, type?: "info" | "warning" | "error"): void;
   };
 }
@@ -30,5 +30,5 @@ export const WIDGET_KEY = "casey";
 /** Fire-and-forget widget (a chip in Desktop, a block under the editor in the TUI). */
 export function setWidget(ctx: UiContext, lines: string[] | undefined): void {
   if (!ctx.hasUI) return;
-  ctx.ui.setWidget?.(WIDGET_KEY, lines);
+  ctx.ui.setWidget?.(WIDGET_KEY, lines, { placement: "belowEditor" });
 }
