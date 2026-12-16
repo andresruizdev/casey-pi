@@ -7,8 +7,9 @@ import { join } from "node:path";
 import { loadConfig, resolveAgentDir } from "../src/config.ts";
 import { createLogger } from "../src/log.ts";
 import { createCasey } from "../src/plugin.ts";
+import { createNoteRenderer, loadTui } from "../src/render.ts";
 
-export default function casey(pi: ExtensionAPI): void {
+export default async function casey(pi: ExtensionAPI): Promise<void> {
   const agentDir = resolveAgentDir();
   const baseDir = join(agentDir, "casey");
   const log = createLogger(baseDir);
@@ -26,8 +27,17 @@ export default function casey(pi: ExtensionAPI): void {
   pi.on("ui_prompt_start", (event, ctx) => handlers.uiPromptStart(event, ctx));
   pi.on("ui_prompt_end", (event, ctx) => handlers.uiPromptEnd(event, ctx));
   pi.on("input", (event, ctx) => handlers.input(event, ctx));
+  // Optional TUI card for notes; skipped when pi-tui is unavailable (never fatal).
+  try {
+    const tui = await loadTui();
+    if (tui) pi.registerMessageRenderer("casey.nota", createNoteRenderer(tui) as Parameters<typeof pi.registerMessageRenderer>[1]);
+  } catch (err) {
+    log.warn("note renderer skipped", { error: (err as Error).message });
+  }
+
   pi.registerCommand("casey", {
-    description: "Pide ayuda a Casey: /casey <texto> (envía el pedido con contexto redactado)",
+    description: "Pide ayuda a Casey: /casey <texto> (envía el pedido con contexto redactado) | estado | lista | pausar | reanudar",
+    getArgumentCompletions: (prefix) => handlers.completions(prefix),
     handler: async (args, ctx) => handlers.command(args, ctx),
   });
   pi.registerCommand("casey-nota", {

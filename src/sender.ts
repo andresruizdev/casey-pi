@@ -189,7 +189,11 @@ export interface SenderOptions {
   log: Logger;
   fetch?: typeof fetch;
   now?: () => number;
+  /** Observer of delivery results; called synchronously, errors are swallowed. */
+  onOutcome?: (event: CaseyEvent, outcome: DeliveryOutcome) => void;
 }
+
+export type DeliveryOutcome = "delivered" | "rejected" | "max-attempts";
 
 export interface Sender {
   enqueue(event: CaseyEvent): void;
@@ -212,6 +216,18 @@ export function createSender(opts: SenderOptions): Sender {
   const now = opts.now ?? Date.now;
   const outbox = new Outbox(join(opts.dir, opts.outboxName ?? OUTBOX_FILE), config.outbox.maxItems, log);
   const limiter = new RateLimiter(config.rateLimit);
+
+  function report(event: CaseyEvent, outcome: DeliveryOutcome): void {
+    try {
+      opts.onOutcome?.(event, outcome);
+    } catch (err) {
+      try {
+        log.warn("onOutcome failed", { error: (err as Error).message });
+      } catch {
+        // logging must never break the loop
+      }
+    }
+  }
 
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
@@ -306,6 +322,7 @@ export function createSender(opts: SenderOptions): Sender {
         item.nextAt = now() + backoffDelay(item.attempts, config.retry);
         if (item.attempts === config.retry.maxAttempts) {
           log.warn("max attempts reached; event stays in the outbox", { id: item.event.id });
+          report(item.event, "max-attempts");
         }
         outbox.persist();
         continue;
@@ -314,6 +331,7 @@ export function createSender(opts: SenderOptions): Sender {
         log.info("event delivered", { id: item.event.id, type: item.event.type, seq: item.event.seq });
       }
       outbox.remove(item.event.id);
+      report(item.event, result);
     }
   }
 

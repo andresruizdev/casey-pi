@@ -7,11 +7,13 @@ import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import type { LoadedConfig } from "./config.ts";
 import type { Logger } from "./log.ts";
-import { buildContextMessages, buildEvent, makeExcerpt, requestText, type EventType, type Outcome, type CaseyRequest, type SessionState } from "./payload.ts";
+import { buildContextMessages, buildEvent, makeExcerpt, requestText, type EventType, type Outcome, type CaseyEvent, type CaseyRequest, type SessionState } from "./payload.ts";
+import { completions, formatEstado, formatLista, parseSubcommand, widgetLines, type Subcommand } from "./commands.ts";
+import { isPaused, pauseInfo, resume, setPaused } from "./pause.ts";
 import { sweepRetention } from "./retention.ts";
-import { createSender, Debouncer, type Sender } from "./sender.ts";
-import { safeName, SeqStore } from "./state.ts";
-import { notify, setStatus, type UiContext } from "./ui.ts";
+import { createSender, Debouncer, type DeliveryOutcome, type Sender } from "./sender.ts";
+import { REQUEST_TEXT_SHOWN, safeName, SeqStore } from "./state.ts";
+import { notify, setStatus, setWidget, type UiContext } from "./ui.ts";
 
 export interface CaseyContext extends UiContext {
   cwd: string;
@@ -29,7 +31,7 @@ export interface CaseyDeps {
   /** <agentDir>/casey */
   baseDir: string;
   log: Logger;
-  makeSender?: (sessionId: string) => Sender;
+  makeSender?: (sessionId: string, onOutcome?: (event: CaseyEvent, outcome: DeliveryOutcome) => void) => Sender;
   /** Clock for retention (tests inject it). */
   now?: () => number;
 }
@@ -50,6 +52,7 @@ interface MessageLike {
 const SHUTDOWN_FLUSH_MS = 1000;
 const CASEY_PREFIX = "[Casey]";
 const CHIP_REPLIED = "Casey escribió";
+const TOAST_INTERVAL_MS = 10 * 60_000;
 
 export type SendMessage = (
   message: { customType: string; content: string; display: boolean },
@@ -86,21 +89,60 @@ export function createCasey(deps: CaseyDeps) {
   /** Sessions whose chip currently reads "Casey escribió". */
   const replied = new Set<string>();
 
+  const clock = deps.now ?? Date.now;
+  /** Sessions already logged as paused (one log line per session). */
+  const pausedLogged = new Set<string>();
+  /** Last UI context seen: sender callbacks arrive outside any handler. */
+  let lastCtx: CaseyContext | null = null;
+  let lastToastAt = -Infinity;
+
+  /** Widget `casey`: pending requests (max 6 lines), cleared when none are pending. */
+  function refreshWidget(ctx: CaseyContext): void {
+    const id = ctx.sessionManager.getSessionId();
+    setWidget(ctx, widgetLines(seqs.requests(id), seqs.pendingIds(id)));
+  }
+
+  /** Delivery results from the sender: history, widget and (rarely) one error toast. */
+  function onOutcome(event: CaseyEvent, outcome: DeliveryOutcome): void {
+    try {
+      const id = event.session.piId;
+      const reqId = event.type === "casey.request" ? event.request?.id : undefined;
+      if (outcome === "delivered") {
+        seqs.setLastStatus(id, event.seq, "entregado");
+        if (reqId && seqs.requests(id).find((r) => r.id === reqId)?.status === "fallido") seqs.setRequestStatus(id, reqId, "enviado");
+      } else {
+        seqs.setLastStatus(id, event.seq, "fallido");
+        if (reqId) seqs.setRequestStatus(id, reqId, "fallido");
+      }
+      const ctx = lastCtx;
+      if (!ctx) return;
+      if (reqId) refreshWidget(ctx);
+      if (outcome !== "delivered" && ctx.hasUI && clock() - lastToastAt >= TOAST_INTERVAL_MS) {
+        lastToastAt = clock();
+        const why = outcome === "rejected" ? "el webhook lo rechazó" : "se agotaron los reintentos";
+        notify(ctx, `Casey: no se pudo enviar ${event.type} #${event.seq}: ${why}`, "error");
+      }
+    } catch (err) {
+      log.warn("outcome handling failed", { error: (err as Error).message });
+    }
+  }
+
   const makeSender =
     deps.makeSender ??
-    ((sessionId: string) =>
+    ((sessionId: string, cb?: (event: CaseyEvent, outcome: DeliveryOutcome) => void) =>
       createSender({
         config,
         secret,
         dir: join(deps.baseDir, "outbox"),
         outboxName: `${safeName(sessionId)}.jsonl`,
         log,
+        onOutcome: cb,
       }));
 
   function run(sessionId: string): Run {
     let r = runs.get(sessionId);
     if (!r) {
-      r = { sender: makeSender(sessionId), outcome: null, text: null, error: null };
+      r = { sender: makeSender(sessionId, onOutcome), outcome: null, text: null, error: null };
       r.sender.start();
       runs.set(sessionId, r);
     }
@@ -130,6 +172,13 @@ export function createCasey(deps: CaseyDeps) {
     } = {},
   ): void {
     const session = sessionInfo(ctx);
+    if (type !== "casey.request" && isPaused(deps.baseDir)) {
+      if (!pausedLogged.has(session.piId)) {
+        pausedLogged.add(session.piId);
+        log.info("paused: automatic events are not sent", { session: session.piId });
+      }
+      return;
+    }
     const r = run(session.piId);
     const event = buildEvent({
       seq: seqs.next(session.piId),
@@ -140,8 +189,45 @@ export function createCasey(deps: CaseyDeps) {
       ...extra,
       turns: extra.turns ?? seqs.turns(session.piId),
     });
+    seqs.setLastEvent(session.piId, { type, seq: event.seq, at: new Date(clock()).toISOString(), status: "en cola" });
     r.sender.enqueue(event);
   }
+
+  function runSubcommand(sub: Subcommand, ctx: CaseyContext): void {
+    const sessionId = ctx.sessionManager.getSessionId();
+    if (sub === "estado") {
+      const info = pauseInfo(deps.baseDir);
+      return notify(
+        ctx,
+        formatEstado({
+          active,
+          issue: loadedIssue,
+          paused: info !== null,
+          pausedSince: info?.since,
+          pending: seqs.pendingCount(sessionId),
+          last: seqs.lastEvent(sessionId),
+        }),
+        "info",
+      );
+    }
+    if (sub === "lista") return notify(ctx, formatLista(seqs.requests(sessionId)), "info");
+    if (sub === "pausar") {
+      const changed = setPaused(deps.baseDir, sessionId, new Date(clock()));
+      if (!changed && !isPaused(deps.baseDir)) return notify(ctx, "Casey: no se pudo escribir el archivo de pausa.", "warning");
+      return notify(
+        ctx,
+        changed
+          ? "Casey pausado en todas las sesiones: no se envían eventos automáticos (/casey <texto> sigue funcionando)."
+          : "Casey ya estaba pausado.",
+        "info",
+      );
+    }
+    const removed = resume(deps.baseDir);
+    pausedLogged.clear();
+    notify(ctx, removed ? "Casey reanudado en todas las sesiones." : "Casey no estaba pausado.", "info");
+  }
+
+  const loadedIssue = deps.loaded.issues[0] ?? null;
 
   /** Wraps a handler so an exception is logged and swallowed (never reaches the agent). */
   function guard<A extends unknown[], R>(name: string, fn: (...args: A) => R, fallback: R) {
@@ -160,10 +246,13 @@ export function createCasey(deps: CaseyDeps) {
       "session_start",
       (_event: { reason?: string }, ctx: CaseyContext) => {
         setStatus(ctx, undefined);
+        setWidget(ctx, undefined);
         if (!active) return;
+        lastCtx = ctx;
         const sessionId = ctx.sessionManager.getSessionId();
         const chip = pendingChip(seqs.pendingCount(sessionId));
         if (chip) setStatus(ctx, chip);
+        refreshWidget(ctx);
         run(sessionId);
         try {
           sweepRetention({ baseDir: deps.baseDir, currentSessionId: sessionId, now: deps.now });
@@ -267,11 +356,17 @@ export function createCasey(deps: CaseyDeps) {
     ),
 
     /** `/casey <texto>`: enqueues a casey.request; synchronous, never awaits the network, never throws. */
+    /** Argument completions for `/casey` (the four subcommand keywords). */
+    completions: guard("completions", (prefix: string) => completions(prefix), null as ReturnType<typeof completions>),
+
     command: guard(
       "casey_command",
       (args: string, ctx: CaseyContext): void => {
         const text = (args ?? "").trim();
         if (!text) return notify(ctx, "Uso: /casey <texto>", "warning");
+        lastCtx = ctx;
+        const sub = parseSubcommand(text);
+        if (sub) return runSubcommand(sub, ctx);
         if (!active) {
           return notify(ctx, "Casey no está disponible (desactivado o sin configurar); no se envió nada.", "warning");
         }
@@ -288,11 +383,18 @@ export function createCasey(deps: CaseyDeps) {
             messages: buildContextMessages(ctx.sessionManager.getBranch?.(), ctx.cwd),
           },
         };
+        seqs.addRequest(sessionId, {
+          id: request.id,
+          text: request.text.slice(0, REQUEST_TEXT_SHOWN),
+          at: new Date(clock()).toISOString(),
+          status: "enviado",
+        });
         emit(ctx, "casey.request", state, { request });
         replied.delete(sessionId);
         const n = seqs.addPending(sessionId, request.id);
         try {
           setStatus(ctx, pendingChip(n));
+          refreshWidget(ctx);
           notify(ctx, `Enviado a Casey (${request.id.slice(0, 8)})`, "info");
         } catch (err) {
           log.warn("ui update failed", { error: (err as Error).message });
@@ -308,9 +410,11 @@ export function createCasey(deps: CaseyDeps) {
         if (!active) return { action: "continue" };
         const sessionId = ctx.sessionManager.getSessionId();
         if (event.source === "rpc" && typeof event.text === "string" && event.text.startsWith(CASEY_PREFIX)) {
-          seqs.clearPending(sessionId);
+          lastCtx = ctx;
+          seqs.respondPending(sessionId);
           replied.add(sessionId);
           setStatus(ctx, CHIP_REPLIED);
+          refreshWidget(ctx);
         } else if (replied.delete(sessionId)) {
           setStatus(ctx, pendingChip(seqs.pendingCount(sessionId)));
         }

@@ -481,3 +481,58 @@ test("S9: stop() during an awaiting flush wins: nothing is sent or rescheduled a
   assert.equal(calls.length, 1);
   assert.equal(sender.pending, 2);
 });
+
+test("S5: onOutcome reports delivered, rejected and max-attempts once each, without changing retries", async () => {
+  const got: [number, string][] = [];
+  const onOutcome = (e: CaseyEvent, o: string) => void got.push([e.seq, o]);
+
+  const ok = fakeFetch([200]);
+  const s1 = createSender({ config: config(), secret: SECRET, dir: tmp(), log: memoryLog(), fetch: ok.fn, onOutcome });
+  s1.enqueue(event(1));
+  await until(() => s1.pending === 0);
+  s1.stop();
+
+  const bad = fakeFetch([401]);
+  const s2 = createSender({ config: config(), secret: SECRET, dir: tmp(), log: memoryLog(), fetch: bad.fn, onOutcome });
+  s2.enqueue(event(2));
+  await until(() => s2.pending === 0);
+  s2.stop();
+
+  const down = fakeFetch([500]);
+  const s3 = createSender({
+    config: config({ retry: { maxAttempts: 2, baseMs: 5, maxMs: 10 } }),
+    secret: SECRET,
+    dir: tmp(),
+    log: memoryLog(),
+    fetch: down.fn,
+    onOutcome,
+  });
+  s3.enqueue(event(3));
+  await until(() => down.calls.length >= 4);
+  s3.stop();
+  assert.equal(s3.pending, 1, "still kept in the outbox");
+  assert.deepEqual(got, [
+    [1, "delivered"],
+    [2, "rejected"],
+    [3, "max-attempts"],
+  ]);
+});
+
+test("S5: a throwing onOutcome never breaks delivery", async () => {
+  const f = fakeFetch([200]);
+  const sender = createSender({
+    config: config(),
+    secret: SECRET,
+    dir: tmp(),
+    log: memoryLog(),
+    fetch: f.fn,
+    onOutcome: () => {
+      throw new Error("boom");
+    },
+  });
+  sender.enqueue(event(1));
+  sender.enqueue(event(2));
+  await until(() => sender.pending === 0);
+  assert.equal(f.calls.length, 2);
+  sender.stop();
+});

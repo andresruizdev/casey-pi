@@ -1,0 +1,313 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULTS, type CaseyConfig, type LoadedConfig } from "../src/config.ts";
+import type { CaseyEvent } from "../src/payload.ts";
+import type { Sender, DeliveryOutcome } from "../src/sender.ts";
+import { createCasey, type CaseyContext } from "../src/plugin.ts";
+import { completions, parseSubcommand } from "../src/commands.ts";
+import { isPaused, pauseFile } from "../src/pause.ts";
+import type { Logger } from "../src/log.ts";
+
+const made: string[] = [];
+const tmpBase = (): string => {
+  const d = mkdtempSync(join(tmpdir(), "casey-ui-"));
+  made.push(d);
+  return d;
+};
+after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const quietLog: Logger = { info() {}, warn() {}, error() {} };
+
+function setup(opts: { sendable?: boolean; baseDir?: string; clock?: { t: number }; over?: Partial<CaseyConfig> } = {}) {
+  const config: CaseyConfig = { ...DEFAULTS, host: "h", dryRun: true, ...opts.over };
+  const loaded: LoadedConfig = {
+    config,
+    secret: null,
+    sendable: opts.sendable ?? true,
+    issues: opts.sendable === false ? ["webhookUrl falta"] : [],
+  };
+  const sent: CaseyEvent[] = [];
+  let outcome: (e: CaseyEvent, o: DeliveryOutcome) => void = () => {};
+  const sender: Sender = {
+    enqueue: (e) => void sent.push(e),
+    start() {},
+    stop() {},
+    flush: async () => {},
+    get pending() {
+      return 0;
+    },
+  };
+  const baseDir = opts.baseDir ?? tmpBase();
+  const clock = opts.clock ?? { t: Date.parse("2026-06-01T10:00:00Z") };
+  const casey = createCasey({
+    loaded,
+    baseDir,
+    log: quietLog,
+    now: () => clock.t,
+    makeSender: (_id, onOutcome) => {
+      if (onOutcome) outcome = onOutcome;
+      return sender;
+    },
+  });
+  return { casey, sent, baseDir, clock, deliver: (e: CaseyEvent, o: DeliveryOutcome) => outcome(e, o) };
+}
+
+function ctx(over: Partial<CaseyContext> = {}, id = "sess-1") {
+  const notes: [string, string | undefined][] = [];
+  const widgets: [string, string[] | undefined][] = [];
+  const statuses: (string | undefined)[] = [];
+  const c = Object.assign(
+    {
+      hasUI: true,
+      cwd: "/work/project",
+      ui: {
+        setStatus: (_k: string, v: string | undefined) => void statuses.push(v),
+        notify: (m: string, t?: string) => void notes.push([m, t]),
+        setWidget: (k: string, v: string[] | undefined) => void widgets.push([k, v]),
+      },
+      isIdle: () => true,
+      sessionManager: {
+        getSessionId: () => id,
+        getSessionFile: () => null as string | undefined | null,
+        getSessionName: () => "T",
+        getBranch: () => [],
+      },
+    },
+    over,
+  ) as unknown as CaseyContext & { notes: typeof notes; widgets: typeof widgets; statuses: typeof statuses };
+  c.notes = notes;
+  c.widgets = widgets;
+  c.statuses = statuses;
+  return c;
+}
+
+test("S5: subcommands only match the whole argument (case-insensitive, trimmed)", () => {
+  assert.equal(parseSubcommand("estado"), "estado");
+  assert.equal(parseSubcommand("  LISTA \n"), "lista");
+  assert.equal(parseSubcommand("Pausar"), "pausar");
+  assert.equal(parseSubcommand("reanudar"), "reanudar");
+  assert.equal(parseSubcommand("estado del build?"), null);
+  assert.equal(parseSubcommand("pausar ya"), null);
+  assert.equal(parseSubcommand(""), null);
+  assert.equal(parseSubcommand(undefined as unknown as string), null);
+});
+
+test("S5: completions offer the four keywords, filtered by prefix", () => {
+  assert.deepEqual(completions("")!.map((i) => i.value), ["estado", "lista", "pausar", "reanudar"]);
+  assert.deepEqual(completions("re")!.map((i) => i.value), ["reanudar"]);
+  assert.equal(completions("zz"), null);
+  assert.equal(completions("estado del")?.length ?? 0, 0);
+});
+
+test("S5: '/casey estado del build?' is a request, not a subcommand", () => {
+  const { casey, sent } = setup();
+  const c = ctx();
+  casey.command("estado del build?", c);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.type, "casey.request");
+  assert.equal(sent[0]!.request!.text, "estado del build?");
+});
+
+test("S5: /casey estado reports status, pause, pending and last event via notify info; sends nothing", () => {
+  const { casey, sent } = setup();
+  const c = ctx();
+  casey.command("estado", c);
+  assert.equal(c.notes.length, 1);
+  assert.equal(c.notes[0]![1], "info");
+  assert.match(c.notes[0]![0], /Casey: activo/);
+  assert.match(c.notes[0]![0], /Envío: activo/);
+  assert.match(c.notes[0]![0], /Pendientes: 0/);
+  assert.match(c.notes[0]![0], /Último evento: ninguno/);
+  casey.command("hola", c);
+  c.notes.length = 0;
+  casey.command("estado", c);
+  assert.match(c.notes[0]![0], /Pendientes: 1/);
+  assert.match(c.notes[0]![0], /Último evento: casey\.request #1 \(en cola\) 2026-06-01T10:00:00\.000Z/);
+  assert.equal(sent.length, 1, "estado enqueues nothing");
+});
+
+test("S5: /casey estado when disabled/unconfigured names the first issue", () => {
+  const { casey, sent } = setup({ sendable: false });
+  const c = ctx();
+  casey.command("estado", c);
+  assert.match(c.notes[0]![0], /Casey: desactivado \(webhookUrl falta\)/);
+  assert.equal(c.notes[0]![1], "info");
+  assert.equal(sent.length, 0);
+});
+
+test("S5: /casey lista shows recent requests newest first, or 'sin pedidos'", () => {
+  const { casey } = setup();
+  const c = ctx();
+  casey.command("lista", c);
+  assert.deepEqual(c.notes[0], ["Casey: sin pedidos", "info"]);
+  casey.command("primero", c);
+  casey.command("segundo", c);
+  c.notes.length = 0;
+  casey.command("lista", c);
+  const lines = c.notes[0]![0].split("\n");
+  assert.equal(c.notes[0]![1], "info");
+  assert.match(lines[1]!, /^[0-9a-f]{8} enviado segundo$/);
+  assert.match(lines[2]!, /^[0-9a-f]{8} enviado primero$/);
+});
+
+test("S6: pausar/reanudar use the global file, are idempotent and keep /casey <texto> working", () => {
+  const { casey, sent, baseDir } = setup();
+  const c = ctx();
+  casey.command("pausar", c);
+  assert.equal(isPaused(baseDir), true);
+  assert.match(c.notes[0]![0], /pausado/i);
+  assert.equal(c.notes[0]![1], "info");
+  casey.command("pausar", c);
+  assert.match(c.notes[1]![0], /ya estaba pausado/i);
+  casey.command("estado", c);
+  assert.match(c.notes[2]![0], /Envío: pausado desde \d{4}-\d\d-\d\dT/);
+  casey.command("sigue funcionando", c);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.type, "casey.request");
+  casey.command("reanudar", c);
+  assert.equal(existsSync(pauseFile(baseDir)), false);
+  assert.match(c.notes.at(-1)![0], /reanudado/i);
+  casey.command("reanudar", c);
+  assert.match(c.notes.at(-1)![0], /no estaba pausado/i);
+});
+
+test("S6: pause is machine-wide: another instance on the same baseDir sees it and skips automatic events", () => {
+  const a = setup();
+  const b = setup({ baseDir: a.baseDir });
+  const ca = ctx({}, "sess-a");
+  const cb = ctx({}, "sess-b");
+  a.casey.command("pausar", ca);
+  b.casey.sessionStart({ reason: "startup" }, cb);
+  b.casey.uiPromptStart({ kind: "confirm", title: "ok?" }, cb);
+  b.casey.uiPromptEnd({ kind: "confirm" }, cb);
+  assert.equal(b.sent.length, 0, "session.* skipped while paused");
+  b.casey.command("urgente", cb);
+  assert.equal(b.sent.length, 1);
+  assert.equal(b.sent[0]!.seq, 1, "skipped events do not consume seq");
+  a.casey.command("reanudar", ca);
+  b.casey.uiPromptStart({ kind: "confirm", title: "ok?" }, cb);
+  assert.equal(b.sent.at(-1)!.type, "session.waiting");
+});
+
+test("S6: debounced settled events are also skipped while paused", async () => {
+  const { casey, sent } = setup({ over: { debounceSeconds: 0.01 } });
+  const c = ctx();
+  casey.command("pausar", c);
+  casey.agentEnd({ messages: [{ role: "assistant", content: [{ type: "text", text: "hi" }] }] }, c);
+  casey.agentBeforeSettle({ outcome: "completed" }, c);
+  casey.agentSettled({ aborted: false }, c);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(sent.length, 0);
+});
+
+test("S2/S4: widget 'casey' lists pending requests and clears on reply; hasUI=false gets no UI calls", () => {
+  const { casey } = setup();
+  const c = ctx();
+  casey.command("revisa el build", c);
+  const w = c.widgets.at(-1)!;
+  assert.equal(w[0], "casey");
+  assert.equal(w[1]!.length, 1);
+  assert.match(w[1]![0]!, /^• [0-9a-f]{8} enviado revisa el build$/);
+  casey.input({ text: "[Casey] listo", source: "rpc" }, c);
+  assert.deepEqual(c.widgets.at(-1), ["casey", undefined]);
+
+  const quiet = ctx({ hasUI: false });
+  casey.command("otro", quiet);
+  casey.command("estado", quiet);
+  assert.deepEqual([quiet.widgets, quiet.notes, quiet.statuses], [[], [], []]);
+});
+
+test("S2: widget shows at most 6 lines", () => {
+  const { casey } = setup();
+  const c = ctx();
+  for (let i = 0; i < 9; i++) casey.command(`pedido ${i}`, c);
+  assert.equal(c.widgets.at(-1)![1]!.length, 6);
+  assert.match(c.widgets.at(-1)![1]!.at(-1)!, /pedido 8$/);
+});
+
+test("S5: a [Casey] reply marks pending requests respondido in the list", () => {
+  const { casey } = setup();
+  const c = ctx();
+  casey.command("uno", c);
+  casey.input({ text: "[Casey] ok", source: "rpc" }, c);
+  c.notes.length = 0;
+  casey.command("lista", c);
+  assert.match(c.notes[0]![0], /respondido uno/);
+});
+
+test("S3/S5: rejected or max-attempts mark the request fallido and toast error; delivered does not", () => {
+  const { casey, sent, deliver } = setup();
+  const c = ctx();
+  casey.command("uno", c);
+  deliver(sent[0]!, "delivered");
+  assert.equal(c.notes.filter((n) => n[1] === "error").length, 0);
+  c.notes.length = 0;
+  casey.command("lista", c);
+  assert.match(c.notes[0]![0], /enviado uno/);
+  casey.command("estado", c);
+  assert.match(c.notes[1]![0], /\(entregado\)/);
+
+  deliver(sent[0]!, "rejected");
+  const errs = c.notes.filter((n) => n[1] === "error");
+  assert.equal(errs.length, 1);
+  c.notes.length = 0;
+  casey.command("lista", c);
+  assert.match(c.notes[0]![0], /fallido uno/);
+  casey.command("estado", c);
+  assert.match(c.notes[1]![0], /\(fallido\)/);
+  assert.deepEqual(c.widgets.at(-1)![1]!.length, 1, "still pending, shown as fallido");
+  assert.match(c.widgets.at(-1)![1]![0]!, /fallido uno/);
+});
+
+test("S3: at most one error toast per 10 minutes per process; info events never toast", () => {
+  const { casey, sent, deliver, clock } = setup();
+  const c = ctx();
+  casey.command("uno", c);
+  casey.command("dos", c);
+  const errors = () => c.notes.filter((n) => n[1] === "error").length;
+  deliver(sent[0]!, "rejected");
+  deliver(sent[1]!, "max-attempts");
+  assert.equal(errors(), 1);
+  clock.t += 9 * 60_000;
+  deliver(sent[1]!, "rejected");
+  assert.equal(errors(), 1);
+  clock.t += 2 * 60_000;
+  deliver(sent[1]!, "rejected");
+  assert.equal(errors(), 2);
+  assert.ok(c.notes.filter((n) => n[1] !== "error").every((n) => n[1] === "info"));
+});
+
+test("S3/S4: no toast without UI, and a throwing ui never escapes", () => {
+  const { casey, sent, deliver } = setup();
+  const c = ctx();
+  casey.command("uno", c);
+  const q = ctx({ hasUI: false });
+  casey.sessionStart({ reason: "startup" }, q);
+  deliver(sent[0]!, "rejected");
+  assert.equal(q.notes.length, 0);
+
+  const bad = ctx({
+    ui: {
+      setStatus() {},
+      notify() {
+        throw new Error("ui down");
+      },
+      setWidget() {
+        throw new Error("ui down");
+      },
+    },
+  });
+  assert.doesNotThrow(() => casey.command("lista", bad));
+  assert.doesNotThrow(() => casey.command("pausar", bad));
+  assert.doesNotThrow(() => casey.command("otro", bad));
+  assert.doesNotThrow(() => deliver(sent[0]!, "max-attempts"));
+});
+
+test("S5: casey-nota keeps sendMessage with display and no turn (S7)", () => {
+  const { casey } = setup();
+  const calls: unknown[][] = [];
+  casey.caseyNota("hola", ctx(), (...a: unknown[]) => void calls.push(a));
+  assert.deepEqual(calls[0], [{ customType: "casey.nota", content: "[Casey] hola", display: true }, { triggerTurn: false }]);
+});

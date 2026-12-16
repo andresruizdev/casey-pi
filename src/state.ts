@@ -10,13 +10,60 @@ export function safeName(sessionId: string): string {
   return sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || "unknown";
 }
 
+export type RequestStatus = "enviado" | "respondido" | "fallido";
+export type LastStatus = "en cola" | "entregado" | "fallido";
+
+export interface RequestRecord {
+  id: string;
+  text: string;
+  at: string;
+  status: RequestStatus;
+}
+
+export interface LastEvent {
+  type: string;
+  seq: number;
+  at: string;
+  status: LastStatus;
+}
+
 interface SessionState {
   seq: number;
   turns: number;
   pending: string[];
+  requests: RequestRecord[];
+  last: LastEvent | null;
 }
 
 export const PENDING_MAX = 20;
+export const REQUESTS_MAX = 10;
+export const REQUEST_TEXT_SHOWN = 80;
+
+const REQUEST_STATUSES: readonly string[] = ["enviado", "respondido", "fallido"];
+const LAST_STATUSES: readonly string[] = ["en cola", "entregado", "fallido"];
+
+function str(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function readRequests(value: unknown): RequestRecord[] {
+  if (!Array.isArray(value)) return [];
+  const out: RequestRecord[] = [];
+  for (const r of value as Partial<RequestRecord>[]) {
+    if (r && str(r.id) && str(r.text) && str(r.at) && str(r.status) && REQUEST_STATUSES.includes(r.status)) {
+      out.push({ id: r.id, text: r.text.slice(0, REQUEST_TEXT_SHOWN), at: r.at, status: r.status });
+    }
+  }
+  return out.slice(-REQUESTS_MAX);
+}
+
+function readLast(value: unknown): LastEvent | null {
+  const l = value as Partial<LastEvent> | null;
+  if (l && str(l.type) && typeof l.seq === "number" && str(l.at) && str(l.status) && LAST_STATUSES.includes(l.status)) {
+    return { type: l.type, seq: l.seq, at: l.at, status: l.status };
+  }
+  return null;
+}
 
 function count(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
@@ -39,13 +86,19 @@ export class SeqStore {
     let state = this.cache.get(sessionId);
     if (!state) {
       try {
-        const raw = JSON.parse(readFileSync(this.file(sessionId), "utf8")) as { seq?: unknown; turns?: unknown; pending?: unknown };
+        const raw = JSON.parse(readFileSync(this.file(sessionId), "utf8")) as {
+          seq?: unknown;
+          turns?: unknown;
+          pending?: unknown;
+          requests?: unknown;
+          last?: unknown;
+        };
         const pending = Array.isArray(raw?.pending)
           ? raw.pending.filter((x): x is string => typeof x === "string").slice(-PENDING_MAX)
           : [];
-        state = { seq: count(raw?.seq), turns: count(raw?.turns), pending };
+        state = { seq: count(raw?.seq), turns: count(raw?.turns), pending, requests: readRequests(raw?.requests), last: readLast(raw?.last) };
       } catch {
-        state = { seq: 0, turns: 0, pending: [] };
+        state = { seq: 0, turns: 0, pending: [], requests: [], last: null };
       }
       this.cache.set(sessionId, state);
     }
@@ -98,6 +151,58 @@ export class SeqStore {
     const state = this.state(sessionId);
     if (state.pending.length === 0) return;
     state.pending = [];
+    this.save(sessionId, state);
+  }
+
+  /** Recent requests (last REQUESTS_MAX), oldest first. */
+  requests(sessionId: string): RequestRecord[] {
+    return this.state(sessionId).requests.map((r) => ({ ...r }));
+  }
+
+  pendingIds(sessionId: string): string[] {
+    return [...this.state(sessionId).pending];
+  }
+
+  addRequest(sessionId: string, record: RequestRecord): void {
+    const state = this.state(sessionId);
+    state.requests = [...state.requests, { ...record, text: record.text.slice(0, REQUEST_TEXT_SHOWN) }].slice(-REQUESTS_MAX);
+    this.save(sessionId, state);
+  }
+
+  /** Returns false when the request is unknown (e.g. already rotated out). */
+  setRequestStatus(sessionId: string, requestId: string, status: RequestStatus): boolean {
+    const state = this.state(sessionId);
+    const r = state.requests.find((x) => x.id === requestId);
+    if (!r) return false;
+    r.status = status;
+    this.save(sessionId, state);
+    return true;
+  }
+
+  /** A reply arrived: every pending request becomes `respondido` and the pending list is emptied. */
+  respondPending(sessionId: string): void {
+    const state = this.state(sessionId);
+    for (const r of state.requests) if (state.pending.includes(r.id)) r.status = "respondido";
+    state.pending = [];
+    this.save(sessionId, state);
+  }
+
+  lastEvent(sessionId: string): LastEvent | null {
+    const l = this.state(sessionId).last;
+    return l ? { ...l } : null;
+  }
+
+  setLastEvent(sessionId: string, last: LastEvent): void {
+    const state = this.state(sessionId);
+    state.last = last;
+    this.save(sessionId, state);
+  }
+
+  /** Updates the delivery status of the last event only when `seq` still matches it. */
+  setLastStatus(sessionId: string, seq: number, status: LastStatus): void {
+    const state = this.state(sessionId);
+    if (!state.last || state.last.seq !== seq) return;
+    state.last.status = status;
     this.save(sessionId, state);
   }
 }
