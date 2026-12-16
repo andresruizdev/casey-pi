@@ -38,20 +38,31 @@ export async function registerCasey(pi: ExtensionAPI, opts: RegisterOptions = {}
   pi.on("ui_prompt_end", (event, ctx) => handlers.uiPromptEnd(event, ctx));
   pi.on("input", (event, ctx) => handlers.input(event, ctx));
   pi.registerCommand("casey", {
-    description: "Pide ayuda a Casey: /casey <texto> (envía el pedido con contexto redactado) | estado | lista | pausar | reanudar",
+    description: "Ask Casey for help: /casey <text> (sends the request with redacted context) | status | list | pause | resume",
     getArgumentCompletions: (prefix) => handlers.completions(prefix),
     handler: async (args, ctx) => handlers.command(args, ctx),
   });
+  const noteHandler = async (args: string, ctx: Parameters<typeof handlers.caseyNote>[1]) =>
+    handlers.caseyNote(args, ctx, (m, o) => pi.sendMessage(m, o));
+  pi.registerCommand("casey-note", {
+    description: "Leave a Casey note in the chat without an agent turn: /casey-note <text>",
+    handler: noteHandler,
+  });
+  // Deprecated Spanish alias, kept for the Grok Bot routine until it moves to /casey-note.
   pi.registerCommand("casey-nota", {
-    description: "Deja una nota de Casey en el chat sin turno del agente: /casey-nota <texto>",
-    handler: async (args, ctx) => handlers.caseyNota(args, ctx, (m, o) => pi.sendMessage(m, o)),
+    description: "Deprecated alias of /casey-note",
+    handler: noteHandler,
   });
   pi.on("session_shutdown", (event, ctx) => handlers.sessionShutdown(event, ctx));
 
   // Optional TUI card for notes; registered last and skipped when pi-tui is unavailable (never fatal).
   try {
     const tui = await (opts.loadTui ?? loadTui)();
-    if (tui) pi.registerMessageRenderer("casey.nota", createNoteRenderer(tui) as Parameters<typeof pi.registerMessageRenderer>[1]);
+    if (tui) {
+      const renderer = createNoteRenderer(tui) as Parameters<typeof pi.registerMessageRenderer>[1];
+      pi.registerMessageRenderer("casey.note", renderer);
+      pi.registerMessageRenderer("casey.nota", renderer); // notes already stored in sessions
+    }
   } catch (err) {
     log.warn("note renderer skipped", { error: (err as Error).message });
   }

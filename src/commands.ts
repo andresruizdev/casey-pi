@@ -1,21 +1,25 @@
 /** `/casey` subcommands: keyword parsing, completions and result texts. Pure functions. */
 import type { LastEvent, RequestRecord } from "./state.ts";
 
-export const SUBCOMMANDS = ["estado", "lista", "pausar", "reanudar"] as const;
+export const SUBCOMMANDS = ["status", "list", "pause", "resume"] as const;
 export type Subcommand = (typeof SUBCOMMANDS)[number];
 
+/** Deprecated Spanish names: still accepted, never completed or described. */
+const ALIASES: Record<string, Subcommand> = { estado: "status", lista: "list", pausar: "pause", reanudar: "resume" };
+
 const DESCRIPTIONS: Record<Subcommand, string> = {
-  estado: "Muestra pendientes y último evento",
-  lista: "Pedidos recientes y su estado",
-  pausar: "Apaga el envío de eventos automáticos (todas las sesiones)",
-  reanudar: "Vuelve a enviar eventos automáticos",
+  status: "Show pending requests and the last event",
+  list: "Recent requests and their status",
+  pause: "Stop sending automatic events (all sessions)",
+  resume: "Resume sending automatic events",
 };
 
 /** Exact keyword rule: the whole argument must be one keyword (trimmed, case-insensitive). */
 export function parseSubcommand(args: string): Subcommand | null {
   if (typeof args !== "string") return null;
   const word = args.trim().toLowerCase();
-  return (SUBCOMMANDS as readonly string[]).includes(word) ? (word as Subcommand) : null;
+  if ((SUBCOMMANDS as readonly string[]).includes(word)) return word as Subcommand;
+  return Object.hasOwn(ALIASES, word) ? ALIASES[word]! : null;
 }
 
 export interface CompletionItem {
@@ -32,7 +36,7 @@ export function completions(prefix: string): CompletionItem[] | null {
 
 export const shortId = (id: string): string => id.slice(0, 8);
 
-export function formatEstado(i: {
+export function formatStatus(i: {
   active: boolean;
   issue: string | null;
   pausedSince: string | null | undefined;
@@ -40,16 +44,16 @@ export function formatEstado(i: {
   pending: number;
   last: LastEvent | null;
 }): string {
-  const head = i.active ? "Casey: activo" : `Casey: desactivado${i.issue ? ` (${i.issue})` : ""}`;
-  const pause = i.paused ? `Envío: pausado${i.pausedSince ? ` desde ${i.pausedSince}` : ""}` : "Envío: activo";
-  const last = i.last ? `Último evento: ${i.last.type} #${i.last.seq} (${i.last.status}) ${i.last.at}` : "Último evento: ninguno";
-  return [head, pause, `Pendientes: ${i.pending}`, last].join("\n");
+  const head = i.active ? "Casey: active" : `Casey: disabled${i.issue ? ` (${i.issue})` : ""}`;
+  const pause = i.paused ? `Sending: paused${i.pausedSince ? ` since ${i.pausedSince}` : ""}` : "Sending: active";
+  const last = i.last ? `Last event: ${i.last.type} #${i.last.seq} (${i.last.status}) ${i.last.at}` : "Last event: none";
+  return [head, pause, `Pending: ${i.pending}`, last].join("\n");
 }
 
-export function formatLista(requests: RequestRecord[]): string {
-  if (requests.length === 0) return "Casey: sin pedidos";
+export function formatList(requests: RequestRecord[]): string {
+  if (requests.length === 0) return "Casey: no requests";
   const lines = [...requests].reverse().map((r) => `${shortId(r.id)} ${r.status} ${r.text}`);
-  return ["Casey: pedidos recientes", ...lines].join("\n");
+  return ["Casey: recent requests", ...lines].join("\n");
 }
 
 export const WIDGET_MAX_LINES = 6;

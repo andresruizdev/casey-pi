@@ -26,7 +26,7 @@ function setup(opts: { sendable?: boolean; baseDir?: string; clock?: { t: number
     config,
     secret: null,
     sendable: opts.sendable ?? true,
-    issues: opts.sendable === false ? ["webhookUrl falta"] : [],
+    issues: opts.sendable === false ? ["webhookUrl is not configured"] : [],
   };
   const sent: CaseyEvent[] = [];
   let outcome: (e: CaseyEvent, o: DeliveryOutcome) => void = () => {};
@@ -89,93 +89,93 @@ function ctx(over: Partial<CaseyContext> = {}, id = "sess-1") {
 }
 
 test("S5: subcommands only match the whole argument (case-insensitive, trimmed)", () => {
-  assert.equal(parseSubcommand("estado"), "estado");
-  assert.equal(parseSubcommand("  LISTA \n"), "lista");
-  assert.equal(parseSubcommand("Pausar"), "pausar");
-  assert.equal(parseSubcommand("reanudar"), "reanudar");
-  assert.equal(parseSubcommand("estado del build?"), null);
-  assert.equal(parseSubcommand("pausar ya"), null);
+  assert.equal(parseSubcommand("status"), "status");
+  assert.equal(parseSubcommand("  LIST \n"), "list");
+  assert.equal(parseSubcommand("Pause"), "pause");
+  assert.equal(parseSubcommand("resume"), "resume");
+  assert.equal(parseSubcommand("status of the build?"), null);
+  assert.equal(parseSubcommand("pause now"), null);
   assert.equal(parseSubcommand(""), null);
   assert.equal(parseSubcommand(undefined as unknown as string), null);
 });
 
 test("S5: completions offer the four keywords, filtered by prefix", () => {
-  assert.deepEqual(completions("")!.map((i) => i.value), ["estado", "lista", "pausar", "reanudar"]);
-  assert.deepEqual(completions("re")!.map((i) => i.value), ["reanudar"]);
+  assert.deepEqual(completions("")!.map((i) => i.value), ["status", "list", "pause", "resume"]);
+  assert.deepEqual(completions("re")!.map((i) => i.value), ["resume"]);
   assert.equal(completions("zz"), null);
-  assert.equal(completions("estado del")?.length ?? 0, 0);
+  assert.equal(completions("status of")?.length ?? 0, 0);
 });
 
-test("S5: '/casey estado del build?' is a request, not a subcommand", () => {
+test("S5: '/casey status of the build?' is a request, not a subcommand", () => {
   const { casey, sent } = setup();
   const c = ctx();
-  casey.command("estado del build?", c);
+  casey.command("status of the build?", c);
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.type, "casey.request");
-  assert.equal(sent[0]!.request!.text, "estado del build?");
+  assert.equal(sent[0]!.request!.text, "status of the build?");
 });
 
-test("S5: /casey estado reports status, pause, pending and last event via notify info; sends nothing", () => {
+test("S5: /casey status reports status, pause, pending and last event via notify info; sends nothing", () => {
   const { casey, sent } = setup();
   const c = ctx();
-  casey.command("estado", c);
+  casey.command("status", c);
   assert.equal(c.notes.length, 1);
   assert.equal(c.notes[0]![1], "info");
-  assert.match(c.notes[0]![0], /Casey: activo/);
-  assert.match(c.notes[0]![0], /Envío: activo/);
-  assert.match(c.notes[0]![0], /Pendientes: 0/);
-  assert.match(c.notes[0]![0], /Último evento: ninguno/);
+  assert.match(c.notes[0]![0], /Casey: active/);
+  assert.match(c.notes[0]![0], /Sending: active/);
+  assert.match(c.notes[0]![0], /Pending: 0/);
+  assert.match(c.notes[0]![0], /Last event: none/);
   casey.command("hola", c);
   c.notes.length = 0;
-  casey.command("estado", c);
-  assert.match(c.notes[0]![0], /Pendientes: 1/);
-  assert.match(c.notes[0]![0], /Último evento: casey\.request #1 \(en cola\) 2026-06-01T10:00:00\.000Z/);
-  assert.equal(sent.length, 1, "estado enqueues nothing");
+  casey.command("status", c);
+  assert.match(c.notes[0]![0], /Pending: 1/);
+  assert.match(c.notes[0]![0], /Last event: casey\.request #1 \(queued\) 2026-06-01T10:00:00\.000Z/);
+  assert.equal(sent.length, 1, "status enqueues nothing");
 });
 
-test("S5: /casey estado when disabled/unconfigured names the first issue", () => {
+test("S5: /casey status when disabled/unconfigured names the first issue", () => {
   const { casey, sent } = setup({ sendable: false });
   const c = ctx();
-  casey.command("estado", c);
-  assert.match(c.notes[0]![0], /Casey: desactivado \(webhookUrl falta\)/);
+  casey.command("status", c);
+  assert.match(c.notes[0]![0], /Casey: disabled \(webhookUrl is not configured\)/);
   assert.equal(c.notes[0]![1], "info");
   assert.equal(sent.length, 0);
 });
 
-test("S5: /casey lista shows recent requests newest first, or 'sin pedidos'", () => {
+test("S5: /casey list shows recent requests newest first, or 'no requests'", () => {
   const { casey } = setup();
   const c = ctx();
-  casey.command("lista", c);
-  assert.deepEqual(c.notes[0], ["Casey: sin pedidos", "info"]);
+  casey.command("list", c);
+  assert.deepEqual(c.notes[0], ["Casey: no requests", "info"]);
   casey.command("primero", c);
   casey.command("segundo", c);
   c.notes.length = 0;
-  casey.command("lista", c);
+  casey.command("list", c);
   const lines = c.notes[0]![0].split("\n");
   assert.equal(c.notes[0]![1], "info");
-  assert.match(lines[1]!, /^[0-9a-f]{8} enviado segundo$/);
-  assert.match(lines[2]!, /^[0-9a-f]{8} enviado primero$/);
+  assert.match(lines[1]!, /^[0-9a-f]{8} sent segundo$/);
+  assert.match(lines[2]!, /^[0-9a-f]{8} sent primero$/);
 });
 
-test("S6: pausar/reanudar use the global file, are idempotent and keep /casey <texto> working", () => {
+test("S6: pause/resume use the global file, are idempotent and keep /casey <text> working", () => {
   const { casey, sent, baseDir } = setup();
   const c = ctx();
-  casey.command("pausar", c);
+  casey.command("pause", c);
   assert.equal(isPaused(baseDir), true);
-  assert.match(c.notes[0]![0], /pausado/i);
+  assert.match(c.notes[0]![0], /paused/i);
   assert.equal(c.notes[0]![1], "info");
-  casey.command("pausar", c);
-  assert.match(c.notes[1]![0], /ya estaba pausado/i);
-  casey.command("estado", c);
-  assert.match(c.notes[2]![0], /Envío: pausado desde \d{4}-\d\d-\d\dT/);
+  casey.command("pause", c);
+  assert.match(c.notes[1]![0], /was already paused/i);
+  casey.command("status", c);
+  assert.match(c.notes[2]![0], /Sending: paused since \d{4}-\d\d-\d\dT/);
   casey.command("sigue funcionando", c);
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.type, "casey.request");
-  casey.command("reanudar", c);
+  casey.command("resume", c);
   assert.equal(existsSync(pauseFile(baseDir)), false);
-  assert.match(c.notes.at(-1)![0], /reanudado/i);
-  casey.command("reanudar", c);
-  assert.match(c.notes.at(-1)![0], /no estaba pausado/i);
+  assert.match(c.notes.at(-1)![0], /resumed/i);
+  casey.command("resume", c);
+  assert.match(c.notes.at(-1)![0], /was not paused/i);
 });
 
 test("S6: pause is machine-wide: another instance on the same baseDir sees it and skips automatic events", () => {
@@ -183,7 +183,7 @@ test("S6: pause is machine-wide: another instance on the same baseDir sees it an
   const b = setup({ baseDir: a.baseDir });
   const ca = ctx({}, "sess-a");
   const cb = ctx({}, "sess-b");
-  a.casey.command("pausar", ca);
+  a.casey.command("pause", ca);
   b.casey.sessionStart({ reason: "startup" }, cb);
   b.casey.uiPromptStart({ kind: "confirm", title: "ok?" }, cb);
   b.casey.uiPromptEnd({ kind: "confirm" }, cb);
@@ -191,7 +191,7 @@ test("S6: pause is machine-wide: another instance on the same baseDir sees it an
   b.casey.command("urgente", cb);
   assert.equal(b.sent.length, 1);
   assert.equal(b.sent[0]!.seq, 1, "skipped events do not consume seq");
-  a.casey.command("reanudar", ca);
+  a.casey.command("resume", ca);
   b.casey.uiPromptStart({ kind: "confirm", title: "ok?" }, cb);
   assert.equal(b.sent.at(-1)!.type, "session.waiting");
 });
@@ -199,7 +199,7 @@ test("S6: pause is machine-wide: another instance on the same baseDir sees it an
 test("S6: debounced settled events are also skipped while paused", async () => {
   const { casey, sent } = setup({ over: { debounceSeconds: 0.01 } });
   const c = ctx();
-  casey.command("pausar", c);
+  casey.command("pause", c);
   casey.agentEnd({ messages: [{ role: "assistant", content: [{ type: "text", text: "hi" }] }] }, c);
   casey.agentBeforeSettle({ outcome: "completed" }, c);
   casey.agentSettled({ aborted: false }, c);
@@ -214,56 +214,56 @@ test("S2/S4: widget 'casey' lists pending requests and clears on reply; hasUI=fa
   const w = c.widgets.at(-1)!;
   assert.equal(w[0], "casey");
   assert.equal(w[1]!.length, 1);
-  assert.match(w[1]![0]!, /^• [0-9a-f]{8} enviado revisa el build$/);
+  assert.match(w[1]![0]!, /^• [0-9a-f]{8} sent revisa el build$/);
   casey.input({ text: "[Casey] listo", source: "rpc" }, c);
   assert.deepEqual(c.widgets.at(-1), ["casey", undefined]);
 
   const quiet = ctx({ hasUI: false });
   casey.command("otro", quiet);
-  casey.command("estado", quiet);
+  casey.command("status", quiet);
   assert.deepEqual([quiet.widgets, quiet.notes, quiet.statuses], [[], [], []]);
 });
 
 test("S2: widget shows at most 6 lines", () => {
   const { casey } = setup();
   const c = ctx();
-  for (let i = 0; i < 9; i++) casey.command(`pedido ${i}`, c);
+  for (let i = 0; i < 9; i++) casey.command(`request ${i}`, c);
   assert.equal(c.widgets.at(-1)![1]!.length, 6);
-  assert.match(c.widgets.at(-1)![1]!.at(-1)!, /pedido 8$/);
+  assert.match(c.widgets.at(-1)![1]!.at(-1)!, /request 8$/);
 });
 
-test("S5: a [Casey] reply marks pending requests respondido in the list", () => {
+test("S5: a [Casey] reply marks pending requests replied in the list", () => {
   const { casey } = setup();
   const c = ctx();
   casey.command("uno", c);
   casey.input({ text: "[Casey] ok", source: "rpc" }, c);
   c.notes.length = 0;
-  casey.command("lista", c);
-  assert.match(c.notes[0]![0], /respondido uno/);
+  casey.command("list", c);
+  assert.match(c.notes[0]![0], /replied uno/);
 });
 
-test("S3/S5: rejected or max-attempts mark the request fallido and toast error; delivered does not", () => {
+test("S3/S5: rejected or max-attempts mark the request failed and toast error; delivered does not", () => {
   const { casey, sent, deliver } = setup();
   const c = ctx();
   casey.command("uno", c);
   deliver(sent[0]!, "delivered");
   assert.equal(c.notes.filter((n) => n[1] === "error").length, 0);
   c.notes.length = 0;
-  casey.command("lista", c);
-  assert.match(c.notes[0]![0], /enviado uno/);
-  casey.command("estado", c);
-  assert.match(c.notes[1]![0], /\(entregado\)/);
+  casey.command("list", c);
+  assert.match(c.notes[0]![0], /sent uno/);
+  casey.command("status", c);
+  assert.match(c.notes[1]![0], /\(delivered\)/);
 
   deliver(sent[0]!, "rejected");
   const errs = c.notes.filter((n) => n[1] === "error");
   assert.equal(errs.length, 1);
   c.notes.length = 0;
-  casey.command("lista", c);
-  assert.match(c.notes[0]![0], /fallido uno/);
-  casey.command("estado", c);
-  assert.match(c.notes[1]![0], /\(fallido\)/);
-  assert.deepEqual(c.widgets.at(-1)![1]!.length, 1, "still pending, shown as fallido");
-  assert.match(c.widgets.at(-1)![1]![0]!, /fallido uno/);
+  casey.command("list", c);
+  assert.match(c.notes[0]![0], /failed uno/);
+  casey.command("status", c);
+  assert.match(c.notes[1]![0], /\(failed\)/);
+  assert.deepEqual(c.widgets.at(-1)![1]!.length, 1, "still pending, shown as failed");
+  assert.match(c.widgets.at(-1)![1]![0]!, /failed uno/);
 });
 
 test("S3: at most one error toast per 10 minutes per process; info events never toast", () => {
@@ -304,17 +304,17 @@ test("S3/S4: no toast without UI, and a throwing ui never escapes", () => {
       },
     },
   });
-  assert.doesNotThrow(() => casey.command("lista", bad));
-  assert.doesNotThrow(() => casey.command("pausar", bad));
+  assert.doesNotThrow(() => casey.command("list", bad));
+  assert.doesNotThrow(() => casey.command("pause", bad));
   assert.doesNotThrow(() => casey.command("otro", bad));
   assert.doesNotThrow(() => deliver(sent[0]!, "max-attempts"));
 });
 
-test("S5: casey-nota keeps sendMessage with display and no turn (S7)", () => {
+test("S5: casey-note keeps sendMessage with display and no turn (S7)", () => {
   const { casey } = setup();
   const calls: unknown[][] = [];
-  casey.caseyNota("hola", ctx(), (...a: unknown[]) => void calls.push(a));
-  assert.deepEqual(calls[0], [{ customType: "casey.nota", content: "[Casey] hola", display: true }, { triggerTurn: false }]);
+  casey.caseyNote("hola", ctx(), (...a: unknown[]) => void calls.push(a));
+  assert.deepEqual(calls[0], [{ customType: "casey.note", content: "[Casey] hola", display: true }, { triggerTurn: false }]);
 });
 
 test("S4: the widget goes below the editor", () => {
@@ -325,23 +325,23 @@ test("S4: the widget goes below the editor", () => {
   assert.ok(c.widgetOpts.every((o) => (o as { placement?: string })?.placement === "belowEditor"));
 });
 
-test("S6: /casey reanudar warns when the pause file cannot be removed", () => {
+test("S6: /casey resume warns when the pause file cannot be removed", () => {
   const { casey, baseDir } = setup();
   mkdirSync(join(baseDir, "paused"));
   const c = ctx();
-  casey.command("reanudar", c);
+  casey.command("resume", c);
   assert.equal(c.notes.length, 1);
-  assert.match(c.notes[0]![0], /^Casey: No se pudo reanudar: /);
+  assert.match(c.notes[0]![0], /^Casey: could not resume: /);
   assert.equal(c.notes[0]![1], "warning");
-  assert.doesNotMatch(c.notes[0]![0], /no estaba pausado/);
+  assert.doesNotMatch(c.notes[0]![0], /was not paused/);
 });
 
 test("R3: an outcome for another session does not refresh the last context's widget", () => {
   const { casey, sent, deliver } = setup();
   const a = ctx({}, "sess-a");
   const b = ctx({}, "sess-b");
-  casey.command("pedido a", a);
-  casey.command("pedido b", b); // lastCtx is now b
+  casey.command("request a", a);
+  casey.command("request b", b); // lastCtx is now b
   const before = b.widgets.length;
   deliver(sent[0]!, "delivered"); // belongs to sess-a
   assert.equal(b.widgets.length, before);
@@ -367,13 +367,50 @@ test("S3: the toast throttle boundary is exactly 10 minutes", () => {
 test("S6: skipped automatic events do not consume seq; a request while paused is still sent", () => {
   const { casey, sent } = setup();
   const c = ctx();
-  casey.command("pausar", c);
+  casey.command("pause", c);
   casey.uiPromptStart({ kind: "confirm", title: "a" }, c);
   casey.uiPromptEnd({ kind: "confirm" }, c);
   assert.equal(sent.length, 0);
   casey.command("urgente", c);
   assert.deepEqual(sent.map((e) => [e.type, e.seq]), [["casey.request", 1]]);
-  casey.command("reanudar", c);
+  casey.command("resume", c);
   casey.uiPromptStart({ kind: "confirm", title: "a" }, c);
   assert.equal(sent.at(-1)!.seq, 2);
+});
+
+test("S2: Spanish aliases parse to the English subcommand but are not completions", () => {
+  assert.equal(parseSubcommand("estado"), "status");
+  assert.equal(parseSubcommand(" LISTA "), "list");
+  assert.equal(parseSubcommand("Pausar"), "pause");
+  assert.equal(parseSubcommand("reanudar"), "resume");
+  const all = JSON.stringify(completions(""));
+  assert.doesNotMatch(all, /estado|lista|pausar|reanudar/i);
+  assert.equal(completions("es"), null);
+  assert.equal(completions("pau")!.map((i) => i.value).join(), "pause");
+});
+
+test("S2: exact-keyword rule holds in both languages: extra words make a request", () => {
+  for (const text of ["status of the build?", "estado del build?", "pausar ya", "lista de tareas"]) {
+    const { casey, sent } = setup();
+    const c = ctx();
+    casey.command(text, c);
+    assert.equal(sent.length, 1, text);
+    assert.equal(sent[0]!.request!.text, text);
+  }
+});
+
+test("S2: each Spanish alias behaves exactly like its English command (output, pause file, ordering)", () => {
+  for (const [en, es] of [["status", "estado"], ["list", "lista"], ["pause", "pausar"], ["resume", "reanudar"]] as const) {
+    const run = (word: string) => {
+      const clock = { t: Date.parse("2026-06-01T10:00:00.000Z") };
+      const { casey, sent, baseDir } = setup({ clock });
+      const c = ctx();
+      casey.command("uno", c);
+      if (en === "resume") casey.command("pause", c);
+      c.notes.length = 0;
+      casey.command(word, c);
+      return { notes: c.notes.map(([m, t]) => [m.replace(/[0-9a-f]{8}/g, "ID"), t]), sent: sent.length, paused: isPaused(baseDir), statuses: c.statuses, widgets: c.widgets.length };
+    };
+    assert.deepEqual(run(es), run(en), es);
+  }
 });
