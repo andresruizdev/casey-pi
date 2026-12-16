@@ -113,9 +113,9 @@ test("S8: prompt success:false -> exit 3 with the server error", async () => {
 
 test("S8: no agent_settled -> exit 4 after --timeout", async () => {
   await withFake({ afterPrompt: [] }, async (s) => {
-    const r = await run(s.env, ["send", ID, "x", "--confirm", "--timeout", "0.3"]);
+    const r = await run(s.env, ["send", ID, "x", "--confirm", "--timeout", "1"]);
     assert.equal(r.code, 4);
-    assert.match(r.err, /timeout/);
+    assert.match(r.err, /no agent_settled within/);
   });
 });
 
@@ -173,4 +173,75 @@ test("help documents send", async () => {
   const r = await run(process.env, ["--help"]);
   assert.match(r.out, /gs \[options\] send <id>/);
   assert.match(r.out, /--confirm/);
+});
+
+test("R4: agent_settled before the prompt response (or before the prompt is sent) does not end the wait", async () => {
+  const stale = [{ type: "agent_end" }, { type: "agent_settled" }];
+  for (const extra of [{ beforeResponse: stale }, { afterState: stale }]) {
+    await withFake({ ...extra, gapMs: 150, staleText: "viejo", lastText: "nuevo" }, async (s) => {
+      const r = await run(s.env, ["send", ID, "x", "--confirm", "--timeout", "5"]);
+      assert.equal(r.code, 0, r.err);
+      assert.equal(r.out.includes("nuevo"), true, r.out);
+      assert.ok(!r.out.includes("viejo"), r.out);
+    });
+  }
+});
+
+test("R4: stale settle with no later settle still times out (exit 4)", async () => {
+  await withFake({ beforeResponse: SETTLE, afterPrompt: [] }, async (s) => {
+    const r = await run(s.env, ["send", ID, "x", "--confirm", "--timeout", "1"]);
+    assert.equal(r.code, 4);
+  });
+});
+
+test("R4: accepted prompt then settle timeout -> says it WAS delivered and not to resend (text and --json)", async () => {
+  await withFake({ afterPrompt: [] }, async (s) => {
+    const r = await run(s.env, ["send", ID, "x", "--confirm", "--timeout", "1"]);
+    assert.equal(r.code, 4);
+    assert.match(r.err, /delivered \(disposition: started\) but no agent_settled within 1 s; do not resend/);
+    assert.ok(r.err.includes(ID));
+    assert.equal(prompts(s).length, 1);
+  });
+  await withFake({ afterPrompt: [] }, async (s) => {
+    const r = await run(s.env, ["send", ID, "x", "--confirm", "--timeout", "1", "--json"]);
+    assert.equal(r.code, 4);
+    const o = JSON.parse(r.out);
+    assert.deepEqual({ ...o, error: typeof o.error }, { id: ID, disposition: "started", delivered: true, settled: false, error: "string" });
+    assert.match(o.error, /do not resend/);
+    assert.match(r.err, /do not resend/);
+  });
+});
+
+test("R4: accepted prompt then server closes before settle -> exit 3, delivered, do not resend (text and --json)", async () => {
+  await withFake({ afterPrompt: [], closeAfterPrompt: true }, async (s) => {
+    const r = await run(s.env, ["send", ID, "x", "--confirm"]);
+    assert.equal(r.code, 3);
+    assert.match(r.err, /delivered \(disposition: started\).*closed.*do not resend/);
+  });
+  await withFake({ afterPrompt: [], closeAfterPrompt: true }, async (s) => {
+    const r = await run(s.env, ["send", ID, "x", "--confirm", "--json"]);
+    assert.equal(r.code, 3);
+    const o = JSON.parse(r.out);
+    assert.equal(o.delivered, true);
+    assert.equal(o.settled, false);
+    assert.equal(o.id, ID);
+    assert.equal(o.disposition, "started");
+    assert.match(o.error, /do not resend/);
+  });
+});
+
+test("R3: --timeout must be an integer 1..86400; usage error before contacting the server", async () => {
+  for (const bad of ["0", "-1", "0.3", "1.5", "86401", "1e9", "abc", "Infinity", "1e400", "0x10"]) {
+    await withFake({}, async (s) => {
+      const r = await run(s.env, ["send", ID, "x", "--confirm", "--timeout", bad]);
+      assert.equal(r.code, 1, `${bad}: ${r.err}`);
+      assert.match(r.err, /--timeout/);
+      assert.deepEqual(s.log(), [], bad);
+    });
+  }
+  for (const ok of ["1", "86400"]) {
+    await withFake({}, async (s) => {
+      assert.equal((await run(s.env, ["send", ID, "x", "--confirm", "--timeout", ok])).code, 0);
+    });
+  }
 });

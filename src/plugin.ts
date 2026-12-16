@@ -305,6 +305,7 @@ export function createCasey(deps: CaseyDeps) {
     input: guard(
       "input",
       (event: { text: string; source: string }, ctx: CaseyContext): { action: "continue" } => {
+        if (!active) return { action: "continue" };
         const sessionId = ctx.sessionManager.getSessionId();
         if (event.source === "rpc" && typeof event.text === "string" && event.text.startsWith(CASEY_PREFIX)) {
           seqs.clearPending(sessionId);

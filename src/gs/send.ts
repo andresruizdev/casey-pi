@@ -10,6 +10,7 @@ import { EXIT, GsError } from "./transport.ts";
 import { buildMessage, sendPrompt, type StreamingBehavior } from "./write.ts";
 
 export const DEFAULT_SETTLE_TIMEOUT_S = 300;
+export const MAX_SETTLE_TIMEOUT_S = 86400;
 const DIALOGS = new Set(["select", "confirm", "input", "editor"]);
 const USAGE = "usage: gs send <id> <texto...> [--confirm] [--steer|--follow-up] [--re <requestId>] [--timeout <s>] [--no-wait] [--json]";
 
@@ -54,9 +55,10 @@ function parseSendArgs(args: string[]): SendOptions {
         if (!/^[A-Za-z0-9._-]{1,64}$/.test(v)) throw new GsError(EXIT.USAGE, "--re needs a requestId (letters, digits, . _ -)");
         re = v;
       } else {
-        const n = Number(v);
-        if (!Number.isFinite(n) || n <= 0) throw new GsError(EXIT.USAGE, "--timeout needs a positive number of seconds");
-        timeoutS = n;
+        if (!/^[0-9]{1,6}$/.test(v) || Number(v) < 1 || Number(v) > MAX_SETTLE_TIMEOUT_S) {
+          throw new GsError(EXIT.USAGE, `--timeout needs an integer number of seconds between 1 and ${MAX_SETTLE_TIMEOUT_S}`);
+        }
+        timeoutS = Number(v);
       }
     } else if (arg.startsWith("-") && arg.length > 1) throw new GsError(EXIT.USAGE, `unknown option for send: ${arg} (use -- before text that starts with "-")`);
     else words.push(arg);
@@ -95,6 +97,8 @@ export async function runSend(ctx: GsContext, args: string[]): Promise<number> {
   const note = (line: string): void => (ctx.json ? ctx.stderr(`${line}\n`) : ctx.stdout(`${line}\n`));
   try {
     let settled = false;
+    // Only settle events received after the prompt response count; earlier ones belong to a previous turn.
+    let accepted = false;
     let onSettled: () => void = () => {};
     let onClosed: (e: GsError) => void = () => {};
     const settledP = new Promise<void>((resolve, reject) => {
@@ -103,16 +107,20 @@ export async function runSend(ctx: GsContext, args: string[]): Promise<number> {
     });
     settledP.catch(() => {});
     rpc.on("event", (e: any) => {
-      if (e?.type === "agent_settled") onSettled();
+      if (e?.type === "agent_settled") {
+        if (accepted) onSettled();
+      }
       else if (e?.type === "extension_ui_request" && DIALOGS.has(e.method)) {
         note(`[waiting] ${flat(String(e.method), 20)}: ${flat(String(e.title ?? ""))}`);
       }
     });
     rpc.on("close", () => !settled && onClosed(new GsError(EXIT.SERVER, "server closed the connection before the session settled")));
+    // The server closing while the prompt is still in flight is reported by the request itself.
 
     const state = (await rpc.request("get_state")) as { isStreaming?: unknown } | null;
     const streamingBehavior: StreamingBehavior | undefined = opts.mode ?? (state?.isStreaming === true ? "followUp" : undefined);
     const { disposition } = await sendPrompt(rpc, message, streamingBehavior);
+    accepted = true;
 
     if (!opts.wait || disposition === "handled") {
       ctx.stdout(ctx.json ? `${JSON.stringify({ id: session.id, disposition })}\n` : `sent (${disposition})\n`);
@@ -122,10 +130,19 @@ export async function runSend(ctx: GsContext, args: string[]): Promise<number> {
 
     let timer: NodeJS.Timeout | undefined;
     const timeoutP = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new GsError(EXIT.TIMEOUT, `timeout after ${opts.timeoutS} s waiting for agent_settled`)), opts.timeoutS * 1000);
+      timer = setTimeout(() => reject(new GsError(EXIT.TIMEOUT, `no agent_settled within ${opts.timeoutS} s`)), opts.timeoutS * 1000);
     });
     try {
       await Promise.race([settledP, timeoutP]);
+    } catch (error) {
+      // The prompt WAS accepted: say so loudly so nobody resends it.
+      const why = error instanceof GsError ? error.message : String(error);
+      const line =
+        error instanceof GsError && error.code === EXIT.TIMEOUT
+          ? `delivered (disposition: ${disposition}) but no agent_settled within ${opts.timeoutS} s; do not resend (session ${session.id})`
+          : `delivered (disposition: ${disposition}) but ${why}; do not resend (session ${session.id})`;
+      if (ctx.json) ctx.stdout(`${JSON.stringify({ id: session.id, disposition, delivered: true, settled: false, error: line })}\n`);
+      throw new GsError(error instanceof GsError ? error.code : EXIT.SERVER, line);
     } finally {
       clearTimeout(timer);
     }

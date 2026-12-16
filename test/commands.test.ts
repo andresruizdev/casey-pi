@@ -292,3 +292,21 @@ test("S6: /casey-nota does not double the prefix; empty gives usage", () => {
   assert.deepEqual(c.notes, [["Uso: /casey-nota <texto>", "warning"]]);
   assert.doesNotThrow(() => casey.caseyNota("x", c, () => { throw new Error("no"); }));
 });
+
+test("R3: when Casey is inactive (disabled or not sendable) input only continues and touches no chip or pending", () => {
+  for (const [over, opts] of [[{ enabled: false }, {}], [{}, { sendable: false }]] as const) {
+    const baseDir = tmpBase();
+    const on = setup({}, { baseDir });
+    on.casey.command("uno", ctx());
+    const { casey } = setup(over, { ...opts, baseDir });
+    const c = ctx();
+    assert.deepEqual(casey.input({ text: "[Casey] hola", source: "rpc" }, c), { action: "continue" });
+    assert.deepEqual(casey.input({ text: "hola", source: "interactive" }, c), { action: "continue" });
+    assert.deepEqual(c.statuses, []);
+    assert.deepEqual(c.notes, []);
+    const again = setup({}, { baseDir });
+    const c2 = ctx();
+    again.casey.sessionStart({}, c2);
+    assert.deepEqual(c2.statuses.at(-1), ["casey", "Casey: 1 pendiente"], "pending untouched");
+  }
+});
