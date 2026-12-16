@@ -97,10 +97,23 @@ Tip: start with `"dryRun": true` (or `CASEY_DRY_RUN=1`) and inspect `<agentDir>/
 | `session.waiting` | The session asks for a decision; carries the prompt `kind` and `title` (no options). | Immediate |
 | `session.resumed` | The prompt was answered. Opt-in (`events.resumed`). | Immediate |
 | `session.started` | A session started. Opt-in (`events.started`). | Immediate |
+| `casey.request` | The user ran `/casey <texto>` (see below). Sent even when `events.*` are off. | Immediate |
 
-Open question: whether Gentle Shell permission approvals fire `ui_prompt_start` (and therefore `session.waiting`) is **not verified yet**.
+Gentle Shell permission approvals do fire `ui_prompt_start`, so they produce `session.waiting` (verified on a real host).
 
 The extension never asks the agent to continue and never blocks a turn.
+
+## Asking Casey from a session
+
+```text
+/casey <texto>        send a request to Casey with a short, redacted context of this session
+/casey-nota <texto>   leave a note card in the chat without starting an agent turn (Casey uses it over RPC)
+```
+
+- `/casey <texto>` sends a signed `casey.request` event and runs no LLM turn. Its `request` field is `{ id, text, context }`: `text` is the request (redacted, up to 2000 characters) and `context` is `{ cwd, title, state, messages }` with the last 6 user/assistant messages, each redacted and cut to 300 characters (no thinking, tool calls, tool results, diffs or files). The status chip shows `Casey: 1 pendiente` and a notification shows the short request id. If Casey is disabled or cannot send, it warns and stores nothing.
+- Casey answers inside the session with a message that starts with `[Casey]` (by convention `[Casey] (re: <requestId>) ...`, see `gs send`). When such a message arrives over RPC the pending requests are cleared and the chip shows `Casey escribió` until your next message.
+- `/casey-nota <texto>` adds the `[Casey] ` prefix and posts a `casey.nota` card with `triggerTurn: false`.
+- `/casey estado`, `lista`, `pausar` and `reanudar` are planned for a later version.
 
 ## Payload
 
@@ -209,21 +222,23 @@ All under `<agentDir>/casey/`:
 |------|---------|
 | `casey.log` | JSON-lines log, redacted; rotates at 1 MiB, keeps the live file plus 3 backups (`casey.log.1`-`.3`) |
 | `outbox/*.jsonl` | Pending events, one file per session |
-| `state/*.json` | Per-session `seq` and `turns` counters |
+| `state/*.json` | Per-session `seq` and `turns` counters and pending `/casey` request ids (last 20) |
 
 ## `gs`: read sessions from the command line
 
-`gs` is a small read-only CLI (no dependencies) over `gentle-shell-server`. It lists sessions, reads their chat and follows them live, on the same machine or over SSH. It never answers approval prompts and never writes to a session. From a checkout run `node bin/gs.ts ...` (or `npm link` to get `gs` on the PATH).
+`gs` is a small CLI (no dependencies) over `gentle-shell-server`. It lists sessions, reads their chat and follows them live, on the same machine or over SSH. It never answers approval prompts, and the only command that writes to a session is `gs send`, which needs `--confirm`. From a checkout run `node bin/gs.ts ...` (or `npm link` to get `gs` on the PATH).
 
 ```sh
 gs list [--json]                                  # sessions, state, pi id, messages, title, folder + total
 gs read <id> [--last N] [--full] [--last-text] [--json]
 gs tail <id> [--json]                             # live events until Ctrl+C
+gs send <id> <texto...> --confirm [--steer|--follow-up] [--re <requestId>] [--timeout <s>] [--no-wait] [--json]
 ```
 
 - `<id>` is the server id, the pi session id (the `session.piId` of a webhook event), or a unique prefix of either.
 - `read` shows the last 20 turns by default; tool calls and results are one-line summaries unless `--full`. `--last-text` prints only the last assistant text.
 - `tail` prints assistant text, tool start/end, `[agent_end]` / `[agent_settled]`, errors, and approval prompts as `[waiting] <kind>: <title>`; it only reports them.
+- `send` writes **one** message into the session, prefixed `[Casey] ` (with `--re <id>`: `[Casey] (re: <id>) ...`). Run it only when the user explicitly asked for it: with YOLO permissions a message can lead the session agent to commit or push. Without `--confirm` it only prints what it would send and exits `1`, without contacting the server. When the session is working it is queued with `followUp` (`--steer` interrupts instead). It waits for `agent_settled` (default 300 s, exit `4` on timeout; `--no-wait` returns after the server accepts it), reports approval prompts as `[waiting] ...` without answering them, and prints the last assistant text. The message itself is sent as written; printed output is redacted.
 - All printed text goes through the same redaction as the webhook payload.
 
 ### Remote hosts
