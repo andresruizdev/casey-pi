@@ -121,11 +121,11 @@ The extension never asks the agent to continue and never blocks a turn.
 - **Pause** is a machine-wide "do not disturb": `/casey pausar` creates `<agentDir>/casey/paused`, and while it exists no session sends `session.*` events (they are skipped, not queued). `/casey <texto>` requests still go out. `/casey reanudar` from any session removes it.
 - **Request status:** `enviado` when queued, `fallido` when the webhook rejects it or retries run out (back to `enviado` if it is delivered later), `respondido` when a `[Casey]` reply arrives.
 - **What you see:**
-  - a status chip (`Casey: N pendiente(s)` / `Casey escribió`); in Desktop it is a chip next to the composer (an icon with a tooltip in narrow panes);
-  - while requests are pending, a `casey` widget with up to 6 lines `• <id> <estado> <texto>`; in Desktop it is another chip, in the terminal it shows above the editor;
-  - the output of `/casey`, `estado` and `lista` as the command's result card (Desktop) or a notification (terminal);
+  - a status chip (`Casey: N pendiente(s)` / `Casey escribió`); in Desktop it is an icon next to the composer whose tooltip shows the text (verified: an eye icon with `Casey: 2 pendientes`);
+  - while requests are pending, a `casey` widget with up to 6 lines `• <id> <estado> <texto>`; in Desktop it is a chip labeled `casey` next to the composer that opens a card with the lines, in the terminal it shows below the editor;
+  - the output of `/casey`, `estado` and `lista` as the command's result card (Desktop) or a notification (terminal); in a Desktop session with no messages yet the result card is not drawn, but the request is still sent (check it with `/casey lista`);
   - a toast **only** for real webhook failures (an event rejected, or retries exhausted), at most one every 10 minutes per process (each Gentle Shell session is its own process);
-  - `/casey-nota` messages as a `casey.nota` card; in the terminal they get a "Casey" style when `@earendil-works/pi-tui` is available (it always is inside pi). The note is also part of the session's LLM context, so the agent knows what Casey said.
+  - `/casey-nota` messages as a `casey.nota` card (in Desktop: a collapsible card with an ⓘ icon, the title `casey.nota` and the text); in the terminal they get a "Casey" style when `@earendil-works/pi-tui` is available (it always is inside pi). The note is also part of the session's LLM context, so the agent knows what Casey said.
 
 ## Payload
 
