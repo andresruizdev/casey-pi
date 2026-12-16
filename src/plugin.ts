@@ -3,21 +3,24 @@
  * with plain objects. Every handler only records state or enqueues an event:
  * it never awaits the network and never throws into the agent.
  */
+import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import type { LoadedConfig } from "./config.ts";
 import type { Logger } from "./log.ts";
-import { buildEvent, makeExcerpt, type EventType, type Outcome, type SessionState } from "./payload.ts";
+import { buildContextMessages, buildEvent, makeExcerpt, requestText, type EventType, type Outcome, type CaseyRequest, type SessionState } from "./payload.ts";
 import { sweepRetention } from "./retention.ts";
 import { createSender, Debouncer, type Sender } from "./sender.ts";
 import { safeName, SeqStore } from "./state.ts";
-import { setStatus, type UiContext } from "./ui.ts";
+import { notify, setStatus, type UiContext } from "./ui.ts";
 
 export interface CaseyContext extends UiContext {
   cwd: string;
+  isIdle?(): boolean;
   sessionManager: {
     getSessionId(): string;
     getSessionFile(): string | undefined;
     getSessionName(): string | undefined;
+    getBranch?(): unknown[];
   };
 }
 
@@ -45,6 +48,15 @@ interface MessageLike {
 }
 
 const SHUTDOWN_FLUSH_MS = 1000;
+const CASEY_PREFIX = "[Casey]";
+const CHIP_REPLIED = "Casey escribió";
+
+export type SendMessage = (
+  message: { customType: string; content: string; display: boolean },
+  options?: { triggerTurn?: boolean },
+) => unknown;
+
+const pendingChip = (n: number): string | undefined => (n > 0 ? `Casey: ${n} ${n === 1 ? "pendiente" : "pendientes"}` : undefined);
 
 function lastAssistant(messages: unknown): { text: string | null; error: string | null } | null {
   if (!Array.isArray(messages)) return null;
@@ -71,6 +83,8 @@ export function createCasey(deps: CaseyDeps) {
   const seqs = new SeqStore(join(deps.baseDir, "state"));
   const debouncer = new Debouncer();
   const runs = new Map<string, Run>();
+  /** Sessions whose chip currently reads "Casey escribió". */
+  const replied = new Set<string>();
 
   const makeSender =
     deps.makeSender ??
@@ -107,7 +121,13 @@ export function createCasey(deps: CaseyDeps) {
     ctx: CaseyContext,
     type: EventType,
     state: SessionState,
-    extra: { turns?: number; outcome?: Outcome; excerpt?: string | null; prompt?: { kind: string; title: string } } = {},
+    extra: {
+      turns?: number;
+      outcome?: Outcome;
+      excerpt?: string | null;
+      prompt?: { kind: string; title: string };
+      request?: CaseyRequest;
+    } = {},
   ): void {
     const session = sessionInfo(ctx);
     const r = run(session.piId);
@@ -142,6 +162,8 @@ export function createCasey(deps: CaseyDeps) {
         setStatus(ctx, undefined);
         if (!active) return;
         const sessionId = ctx.sessionManager.getSessionId();
+        const chip = pendingChip(seqs.pendingCount(sessionId));
+        if (chip) setStatus(ctx, chip);
         run(sessionId);
         try {
           sweepRetention({ baseDir: deps.baseDir, currentSessionId: sessionId, now: deps.now });
@@ -240,6 +262,73 @@ export function createCasey(deps: CaseyDeps) {
       (_event: { kind: string; title?: string }, ctx: CaseyContext) => {
         if (!active || !config.events.resumed) return;
         emit(ctx, "session.resumed", "working");
+      },
+      undefined,
+    ),
+
+    /** `/casey <texto>`: enqueues a casey.request; synchronous, never awaits the network, never throws. */
+    command: guard(
+      "casey_command",
+      (args: string, ctx: CaseyContext): void => {
+        const text = (args ?? "").trim();
+        if (!text) return notify(ctx, "Uso: /casey <texto>", "warning");
+        if (!active) {
+          return notify(ctx, "Casey no está disponible (desactivado o sin configurar); no se envió nada.", "warning");
+        }
+        const sessionId = ctx.sessionManager.getSessionId();
+        const state: SessionState = ctx.isIdle?.() === false ? "working" : "idle";
+        const session = sessionInfo(ctx);
+        const request: CaseyRequest = {
+          id: randomUUID(),
+          text: requestText(text, ctx.cwd),
+          context: {
+            cwd: ctx.cwd,
+            title: buildEvent({ seq: 0, host: config.host, type: "casey.request", session, state }).session.title,
+            state,
+            messages: buildContextMessages(ctx.sessionManager.getBranch?.(), ctx.cwd),
+          },
+        };
+        emit(ctx, "casey.request", state, { request });
+        replied.delete(sessionId);
+        const n = seqs.addPending(sessionId, request.id);
+        try {
+          setStatus(ctx, pendingChip(n));
+          notify(ctx, `Enviado a Casey (${request.id.slice(0, 8)})`, "info");
+        } catch (err) {
+          log.warn("ui update failed", { error: (err as Error).message });
+        }
+      },
+      undefined,
+    ),
+
+    /** `input` handler: only observes. A `[Casey]` message from RPC means Casey answered. */
+    input: guard(
+      "input",
+      (event: { text: string; source: string }, ctx: CaseyContext): { action: "continue" } => {
+        const sessionId = ctx.sessionManager.getSessionId();
+        if (event.source === "rpc" && typeof event.text === "string" && event.text.startsWith(CASEY_PREFIX)) {
+          seqs.clearPending(sessionId);
+          replied.add(sessionId);
+          setStatus(ctx, CHIP_REPLIED);
+        } else if (replied.delete(sessionId)) {
+          setStatus(ctx, pendingChip(seqs.pendingCount(sessionId)));
+        }
+        return { action: "continue" };
+      },
+      { action: "continue" } as { action: "continue" },
+    ),
+
+    /** `/casey-nota <texto>`: a note card in the chat, without an LLM turn. */
+    caseyNota: guard(
+      "casey_nota",
+      (args: string, ctx: CaseyContext, send: SendMessage): void => {
+        const text = (args ?? "").trim();
+        if (!text) return notify(ctx, "Uso: /casey-nota <texto>", "warning");
+        const content = text.startsWith(CASEY_PREFIX) ? text : `${CASEY_PREFIX} ${text}`;
+        const r = send({ customType: "casey.nota", content, display: true }, { triggerTurn: false });
+        if (r && typeof (r as Promise<unknown>).catch === "function") {
+          (r as Promise<unknown>).catch((err: Error) => log.error("casey-nota failed", { error: err.message }));
+        }
       },
       undefined,
     ),

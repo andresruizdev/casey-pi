@@ -13,7 +13,10 @@ export function safeName(sessionId: string): string {
 interface SessionState {
   seq: number;
   turns: number;
+  pending: string[];
 }
+
+export const PENDING_MAX = 20;
 
 function count(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
@@ -36,10 +39,13 @@ export class SeqStore {
     let state = this.cache.get(sessionId);
     if (!state) {
       try {
-        const raw = JSON.parse(readFileSync(this.file(sessionId), "utf8")) as { seq?: unknown; turns?: unknown };
-        state = { seq: count(raw?.seq), turns: count(raw?.turns) };
+        const raw = JSON.parse(readFileSync(this.file(sessionId), "utf8")) as { seq?: unknown; turns?: unknown; pending?: unknown };
+        const pending = Array.isArray(raw?.pending)
+          ? raw.pending.filter((x): x is string => typeof x === "string").slice(-PENDING_MAX)
+          : [];
+        state = { seq: count(raw?.seq), turns: count(raw?.turns), pending };
       } catch {
-        state = { seq: 0, turns: 0 };
+        state = { seq: 0, turns: 0, pending: [] };
       }
       this.cache.set(sessionId, state);
     }
@@ -74,5 +80,24 @@ export class SeqStore {
     state.turns += 1;
     this.save(sessionId, state);
     return state.turns;
+  }
+
+  /** Remembers an unanswered request (last PENDING_MAX kept) and returns how many are pending. */
+  addPending(sessionId: string, requestId: string): number {
+    const state = this.state(sessionId);
+    state.pending = [...state.pending, requestId].slice(-PENDING_MAX);
+    this.save(sessionId, state);
+    return state.pending.length;
+  }
+
+  pendingCount(sessionId: string): number {
+    return this.state(sessionId).pending.length;
+  }
+
+  clearPending(sessionId: string): void {
+    const state = this.state(sessionId);
+    if (state.pending.length === 0) return;
+    state.pending = [];
+    this.save(sessionId, state);
   }
 }
