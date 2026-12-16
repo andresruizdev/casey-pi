@@ -107,13 +107,25 @@ The extension never asks the agent to continue and never blocks a turn.
 
 ```text
 /casey <texto>        send a request to Casey with a short, redacted context of this session
+/casey estado         show whether Casey can send, whether it is paused, pending requests and the last event
+/casey lista          show the last 10 requests of this session: enviado / respondido / fallido
+/casey pausar         stop automatic events on every session of this machine (/casey <texto> keeps working)
+/casey reanudar       resume automatic events
 /casey-nota <texto>   leave a note card in the chat without starting an agent turn (Casey uses it over RPC)
 ```
 
 - `/casey <texto>` sends a signed `casey.request` event and runs no LLM turn. Its `request` field is `{ id, text, context }`: `text` is the request (redacted, up to 2000 characters) and `context` is `{ cwd, title, state, messages }` with the last 6 user/assistant messages, each redacted and cut to 300 characters (no thinking, tool calls, tool results, diffs or files). The status chip shows `Casey: 1 pendiente` and a notification shows the short request id. If Casey is disabled or cannot send, it warns and stores nothing.
 - Casey answers inside the session with a message that starts with `[Casey]` (by convention `[Casey] (re: <requestId>) ...`, see `gs send`). When such a message arrives over RPC the pending requests are cleared and the chip shows `Casey escribió` until your next message.
 - `/casey-nota <texto>` adds the `[Casey] ` prefix and posts a `casey.nota` card with `triggerTurn: false`.
-- `/casey estado`, `lista`, `pausar` and `reanudar` are planned for a later version.
+- A subcommand is recognized only when it is the whole argument: `/casey estado del build?` is a request, not `estado`. In the terminal, `/casey ` completes the four keywords.
+- **Pause** is a machine-wide "do not disturb": `/casey pausar` creates `<agentDir>/casey/paused`, and while it exists no session sends `session.*` events (they are skipped, not queued). `/casey <texto>` requests still go out. `/casey reanudar` from any session removes it.
+- **Request status:** `enviado` when queued, `fallido` when the webhook rejects it or retries run out (back to `enviado` if it is delivered later), `respondido` when a `[Casey]` reply arrives.
+- **What you see:**
+  - a status chip (`Casey: N pendiente(s)` / `Casey escribió`); in Desktop it is a chip next to the composer (an icon with a tooltip in narrow panes);
+  - while requests are pending, a `casey` widget with up to 6 lines `• <id> <estado> <texto>`; in Desktop it is another chip, in the terminal it shows above the editor;
+  - the output of `/casey`, `estado` and `lista` as the command's result card (Desktop) or a notification (terminal);
+  - a toast **only** for real webhook failures (an event rejected, or retries exhausted), at most one every 10 minutes per process (each Gentle Shell session is its own process);
+  - `/casey-nota` messages as a `casey.nota` card; in the terminal they get a "Casey" style when `@earendil-works/pi-tui` is available (it always is inside pi). The note is also part of the session's LLM context, so the agent knows what Casey said.
 
 ## Payload
 
@@ -222,7 +234,8 @@ All under `<agentDir>/casey/`:
 |------|---------|
 | `casey.log` | JSON-lines log, redacted; rotates at 1 MiB, keeps the live file plus 3 backups (`casey.log.1`-`.3`) |
 | `outbox/*.jsonl` | Pending events, one file per session |
-| `state/*.json` | Per-session `seq` and `turns` counters and pending `/casey` request ids (last 20) |
+| `state/*.json` | Per-session `seq` and `turns` counters, pending `/casey` request ids (last 20), the last 10 requests and the last event's delivery status |
+| `paused` | Present only while `/casey pausar` is active (machine-wide) |
 
 ## `gs`: read sessions from the command line
 
