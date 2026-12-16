@@ -81,8 +81,8 @@ test("S2/S3: /casey enqueues a casey.request with id, text and context, chip and
     state: "idle",
     messages: [],
   });
-  assert.deepEqual(c.statuses.at(-1), ["casey", "Casey: 1 pendiente"]);
-  assert.deepEqual(c.notes, [[`Enviado a Casey (${e.request!.id.slice(0, 8)})`, "info"]]);
+  assert.deepEqual(c.statuses.at(-1), ["casey", "Casey: 1 pending"]);
+  assert.deepEqual(c.notes, [[`Sent to Casey (${e.request!.id.slice(0, 8)})`, "info"]]);
 });
 
 test("S2: other events keep request null", () => {
@@ -164,7 +164,7 @@ test("S2: empty text gives a usage notify and sends nothing", () => {
   const c = ctx();
   casey.command("   ", c);
   assert.equal(sent.length, 0);
-  assert.deepEqual(c.notes, [["Uso: /casey <texto>", "warning"]]);
+  assert.deepEqual(c.notes, [["Usage: /casey <text>", "warning"]]);
   assert.equal(c.statuses.length, 0);
 });
 
@@ -177,13 +177,13 @@ test("S2: no UI means no notify/setStatus calls but the request is still sent", 
   assert.equal(c.statuses.length, 0);
 });
 
-test("S2: two requests count 2 pendientes; request is never superseded by waiting rule", () => {
+test("S2: two requests count 2 pending; request is never superseded by waiting rule", () => {
   const { casey, sent } = setup();
   const c = ctx();
   casey.command("uno", c);
   casey.command("dos", c);
   assert.equal(sent.length, 2);
-  assert.deepEqual(c.statuses.at(-1), ["casey", "Casey: 2 pendientes"]);
+  assert.deepEqual(c.statuses.at(-1), ["casey", "Casey: 2 pending"]);
 });
 
 test("S2: pending is bounded to 20 and persisted compatibly with {seq,turns} files", () => {
@@ -195,7 +195,7 @@ test("S2: pending is bounded to 20 and persisted compatibly with {seq,turns} fil
   for (let i = 0; i < 25; i++) casey.command(`r${i}`, c);
   assert.equal(sent[0]!.seq, 6);
   assert.equal(sent[0]!.turns, 3);
-  assert.deepEqual(c.statuses.at(-1), ["casey", "Casey: 20 pendientes"]);
+  assert.deepEqual(c.statuses.at(-1), ["casey", "Casey: 20 pending"]);
   const saved = JSON.parse(readFileSync(join(baseDir, "state", "sess-1.json"), "utf8"));
   assert.equal(saved.pending.length, 20);
   assert.equal(saved.seq, 30);
@@ -203,7 +203,7 @@ test("S2: pending is bounded to 20 and persisted compatibly with {seq,turns} fil
   const again = setup({}, { baseDir });
   const c2 = ctx();
   again.casey.sessionStart({}, c2);
-  assert.deepEqual(c2.statuses.at(-1), ["casey", "Casey: 20 pendientes"]);
+  assert.deepEqual(c2.statuses.at(-1), ["casey", "Casey: 20 pending"]);
 });
 
 test("S2: the handler never throws and does not await the network", () => {
@@ -230,7 +230,7 @@ test("S5: a [Casey] rpc input clears pending, shows chip, and continues", () => 
   casey.command("uno", c);
   const r = casey.input({ text: "[Casey] (re: x) hola", source: "rpc" }, c);
   assert.deepEqual(r, { action: "continue" });
-  assert.deepEqual(c.statuses.at(-1), ["casey", "Casey escribió"]);
+  assert.deepEqual(c.statuses.at(-1), ["casey", "Casey replied"]);
 });
 
 test("S5: pending cleared on disk after a Casey reply", () => {
@@ -274,23 +274,23 @@ test("S5: input never throws and always continues", () => {
   assert.deepEqual(casey.input({ text: "[Casey] x", source: "rpc" }, bad), { action: "continue" });
 });
 
-test("S6/S10: /casey-nota sends a display message without triggering a turn", () => {
+test("S6/S10: /casey-note sends a display message without triggering a turn", () => {
   const { casey } = setup();
   const sent: [object, object | undefined][] = [];
-  casey.caseyNota("  info útil ", ctx(), (m, o) => void sent.push([m, o]));
-  assert.deepEqual(sent, [[{ customType: "casey.nota", content: "[Casey] info útil", display: true }, { triggerTurn: false }]]);
+  casey.caseyNote("  info útil ", ctx(), (m, o) => void sent.push([m, o]));
+  assert.deepEqual(sent, [[{ customType: "casey.note", content: "[Casey] info útil", display: true }, { triggerTurn: false }]]);
 });
 
-test("S6: /casey-nota does not double the prefix; empty gives usage", () => {
+test("S6: /casey-note does not double the prefix; empty gives usage", () => {
   const { casey } = setup();
   const sent: object[] = [];
   const c = ctx();
-  casey.caseyNota("[Casey] ya", c, (m) => void sent.push(m));
+  casey.caseyNote("[Casey] ya", c, (m) => void sent.push(m));
   assert.equal((sent[0] as { content: string }).content, "[Casey] ya");
-  casey.caseyNota("  ", c, (m) => void sent.push(m));
+  casey.caseyNote("  ", c, (m) => void sent.push(m));
   assert.equal(sent.length, 1);
-  assert.deepEqual(c.notes, [["Uso: /casey-nota <texto>", "warning"]]);
-  assert.doesNotThrow(() => casey.caseyNota("x", c, () => { throw new Error("no"); }));
+  assert.deepEqual(c.notes, [["Usage: /casey-note <text>", "warning"]]);
+  assert.doesNotThrow(() => casey.caseyNote("x", c, () => { throw new Error("no"); }));
 });
 
 test("R3: when Casey is inactive (disabled or not sendable) input only continues and touches no chip or pending", () => {
@@ -307,6 +307,6 @@ test("R3: when Casey is inactive (disabled or not sendable) input only continues
     const again = setup({}, { baseDir });
     const c2 = ctx();
     again.casey.sessionStart({}, c2);
-    assert.deepEqual(c2.statuses.at(-1), ["casey", "Casey: 1 pendiente"], "pending untouched");
+    assert.deepEqual(c2.statuses.at(-1), ["casey", "Casey: 1 pending"], "pending untouched");
   }
 });

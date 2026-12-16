@@ -12,7 +12,7 @@ const tmp = (): string => {
   return d;
 };
 after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
-const rec = (n: number, status: "enviado" | "respondido" | "fallido" = "enviado") => ({ id: `id-${n}`, text: `t${n}`, at: "2026-01-01T00:00:00.000Z", status });
+const rec = (n: number, status: "sent" | "replied" | "failed" = "sent") => ({ id: `id-${n}`, text: `t${n}`, at: "2026-01-01T00:00:00.000Z", status });
 
 test("S5: files from before requests existed load with an empty history", () => {
   const dir = tmp();
@@ -41,26 +41,54 @@ test("S5: setRequestStatus and respondPending move only the right requests", () 
   s.addRequest("s", rec(2));
   s.addPending("s", "id-1");
   s.addPending("s", "id-2");
-  assert.equal(s.setRequestStatus("s", "id-2", "fallido"), true);
-  assert.equal(s.setRequestStatus("s", "nope", "fallido"), false);
-  s.addRequest("s", rec(3, "respondido"));
+  assert.equal(s.setRequestStatus("s", "id-2", "failed"), true);
+  assert.equal(s.setRequestStatus("s", "nope", "failed"), false);
+  s.addRequest("s", rec(3, "replied"));
   s.respondPending("s");
-  assert.deepEqual(new SeqStore(dir).requests("s").map((r) => r.status), ["respondido", "respondido", "respondido"]);
+  assert.deepEqual(new SeqStore(dir).requests("s").map((r) => r.status), ["replied", "replied", "replied"]);
   assert.equal(s.pendingCount("s"), 0);
 });
 
 test("S5: last event status only changes when seq matches; corrupt requests are ignored", () => {
   const dir = tmp();
   const s = new SeqStore(dir);
-  s.setLastEvent("s", { type: "session.settled", seq: 3, at: "2026-01-01T00:00:00.000Z", status: "en cola" });
-  s.setLastStatus("s", 2, "entregado");
-  assert.equal(s.lastEvent("s")?.status, "en cola");
-  s.setLastStatus("s", 3, "entregado");
-  assert.equal(new SeqStore(dir).lastEvent("s")?.status, "entregado");
+  s.setLastEvent("s", { type: "session.settled", seq: 3, at: "2026-01-01T00:00:00.000Z", status: "queued" });
+  s.setLastStatus("s", 2, "delivered");
+  assert.equal(s.lastEvent("s")?.status, "queued");
+  s.setLastStatus("s", 3, "delivered");
+  assert.equal(new SeqStore(dir).lastEvent("s")?.status, "delivered");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "bad.json"), JSON.stringify({ seq: 1, requests: [{ id: 1 }, "x", rec(1)], last: "zzz" }));
   const b = new SeqStore(dir);
   assert.equal(b.requests("bad").length, 1);
   assert.equal(b.lastEvent("bad"), null);
   assert.ok(JSON.parse(readFileSync(join(dir, "s.json"), "utf8")).requests);
+});
+
+test("S5: state files written by the Spanish version load as sent/replied/failed and queued/delivered/failed", () => {
+  const dir = tmp();
+  const at = "2026-01-01T00:00:00.000Z";
+  writeFileSync(
+    join(dir, "s.json"),
+    JSON.stringify({
+      seq: 3,
+      turns: 1,
+      pending: ["a"],
+      requests: [
+        { id: "a", text: "x", at, status: "enviado" },
+        { id: "b", text: "y", at, status: "respondido" },
+        { id: "c", text: "z", at, status: "fallido" },
+      ],
+      last: { type: "casey.request", seq: 3, at, status: "en cola" },
+    }),
+  );
+  const s = new SeqStore(dir);
+  assert.deepEqual(s.requests("s").map((r) => r.status), ["sent", "replied", "failed"]);
+  assert.equal(s.lastEvent("s")?.status, "queued");
+  writeFileSync(join(dir, "t.json"), JSON.stringify({ seq: 1, last: { type: "t", seq: 1, at, status: "entregado" } }));
+  assert.equal(new SeqStore(dir).lastEvent("t")?.status, "delivered");
+  writeFileSync(join(dir, "u.json"), JSON.stringify({ seq: 1, last: { type: "t", seq: 1, at, status: "fallido" } }));
+  assert.equal(new SeqStore(dir).lastEvent("u")?.status, "failed");
+  assert.equal(s.next("s"), 4, "seq and pending untouched");
+  assert.equal(s.pendingCount("s"), 1);
 });

@@ -1,5 +1,5 @@
 /**
- * Optional TUI card for `casey.nota` messages. `@earendil-works/pi-tui` is an
+ * Optional TUI card for `casey.note` messages (and the legacy `casey.nota`). `@earendil-works/pi-tui` is an
  * optional peer: it is imported dynamically and everything here is skipped when
  * it is missing (RPC/Desktop and print mode never draw it).
  */

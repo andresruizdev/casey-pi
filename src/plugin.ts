@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import type { LoadedConfig } from "./config.ts";
 import type { Logger } from "./log.ts";
 import { buildContextMessages, buildEvent, makeExcerpt, requestText, type EventType, type Outcome, type CaseyEvent, type CaseyRequest, type SessionState } from "./payload.ts";
-import { completions, formatEstado, formatLista, parseSubcommand, widgetLines, type Subcommand } from "./commands.ts";
+import { completions, formatStatus, formatList, parseSubcommand, widgetLines, type Subcommand } from "./commands.ts";
 import { isPaused, pauseInfo, resume, setPaused } from "./pause.ts";
 import { sweepRetention } from "./retention.ts";
 import { createSender, Debouncer, type DeliveryOutcome, type Sender } from "./sender.ts";
@@ -51,7 +51,7 @@ interface MessageLike {
 
 const SHUTDOWN_FLUSH_MS = 1000;
 const CASEY_PREFIX = "[Casey]";
-const CHIP_REPLIED = "Casey escribió";
+const CHIP_REPLIED = "Casey replied";
 const TOAST_INTERVAL_MS = 10 * 60_000;
 
 export type SendMessage = (
@@ -59,7 +59,7 @@ export type SendMessage = (
   options?: { triggerTurn?: boolean },
 ) => unknown;
 
-const pendingChip = (n: number): string | undefined => (n > 0 ? `Casey: ${n} ${n === 1 ? "pendiente" : "pendientes"}` : undefined);
+const pendingChip = (n: number): string | undefined => (n > 0 ? `Casey: ${n} pending` : undefined);
 
 function lastAssistant(messages: unknown): { text: string | null; error: string | null } | null {
   if (!Array.isArray(messages)) return null;
@@ -86,7 +86,7 @@ export function createCasey(deps: CaseyDeps) {
   const seqs = new SeqStore(join(deps.baseDir, "state"));
   const debouncer = new Debouncer();
   const runs = new Map<string, Run>();
-  /** Sessions whose chip currently reads "Casey escribió". */
+  /** Sessions whose chip currently reads "Casey replied". */
   const replied = new Set<string>();
 
   const clock = deps.now ?? Date.now;
@@ -108,19 +108,19 @@ export function createCasey(deps: CaseyDeps) {
       const id = event.session.piId;
       const reqId = event.type === "casey.request" ? event.request?.id : undefined;
       if (outcome === "delivered") {
-        seqs.setLastStatus(id, event.seq, "entregado");
-        if (reqId && seqs.requests(id).find((r) => r.id === reqId)?.status === "fallido") seqs.setRequestStatus(id, reqId, "enviado");
+        seqs.setLastStatus(id, event.seq, "delivered");
+        if (reqId && seqs.requests(id).find((r) => r.id === reqId)?.status === "failed") seqs.setRequestStatus(id, reqId, "sent");
       } else {
-        seqs.setLastStatus(id, event.seq, "fallido");
-        if (reqId) seqs.setRequestStatus(id, reqId, "fallido");
+        seqs.setLastStatus(id, event.seq, "failed");
+        if (reqId) seqs.setRequestStatus(id, reqId, "failed");
       }
       const ctx = lastCtx;
       if (!ctx) return;
       if (reqId && ctx.sessionManager.getSessionId() === id) refreshWidget(ctx);
       if (outcome !== "delivered" && ctx.hasUI && clock() - lastToastAt >= TOAST_INTERVAL_MS) {
         lastToastAt = clock();
-        const why = outcome === "rejected" ? "el webhook lo rechazó" : "se agotaron los reintentos";
-        notify(ctx, `Casey: no se pudo enviar ${event.type} #${event.seq}: ${why}`, "error");
+        const why = outcome === "rejected" ? "the webhook rejected it" : "retries exhausted";
+        notify(ctx, `Casey: could not send ${event.type} #${event.seq}: ${why}`, "error");
       }
     } catch (err) {
       log.warn("outcome handling failed", { error: (err as Error).message });
@@ -189,17 +189,17 @@ export function createCasey(deps: CaseyDeps) {
       ...extra,
       turns: extra.turns ?? seqs.turns(session.piId),
     });
-    seqs.setLastEvent(session.piId, { type, seq: event.seq, at: new Date(clock()).toISOString(), status: "en cola" });
+    seqs.setLastEvent(session.piId, { type, seq: event.seq, at: new Date(clock()).toISOString(), status: "queued" });
     r.sender.enqueue(event);
   }
 
   function runSubcommand(sub: Subcommand, ctx: CaseyContext): void {
     const sessionId = ctx.sessionManager.getSessionId();
-    if (sub === "estado") {
+    if (sub === "status") {
       const info = pauseInfo(deps.baseDir);
       return notify(
         ctx,
-        formatEstado({
+        formatStatus({
           active,
           issue: loadedIssue,
           paused: info !== null,
@@ -210,22 +210,22 @@ export function createCasey(deps: CaseyDeps) {
         "info",
       );
     }
-    if (sub === "lista") return notify(ctx, formatLista(seqs.requests(sessionId)), "info");
-    if (sub === "pausar") {
+    if (sub === "list") return notify(ctx, formatList(seqs.requests(sessionId)), "info");
+    if (sub === "pause") {
       const changed = setPaused(deps.baseDir, sessionId, new Date(clock()));
-      if (!changed && !isPaused(deps.baseDir)) return notify(ctx, "Casey: no se pudo escribir el archivo de pausa.", "warning");
+      if (!changed && !isPaused(deps.baseDir)) return notify(ctx, "Casey: could not write the pause file.", "warning");
       return notify(
         ctx,
         changed
-          ? "Casey pausado en todas las sesiones: no se envían eventos automáticos (/casey <texto> sigue funcionando)."
-          : "Casey ya estaba pausado.",
+          ? "Casey paused in all sessions: automatic events are not sent (/casey <text> still works)."
+          : "Casey was already paused.",
         "info",
       );
     }
     const removed = resume(deps.baseDir);
-    if (!removed && isPaused(deps.baseDir)) return notify(ctx, "Casey: No se pudo reanudar: no se pudo borrar el archivo de pausa.", "warning");
+    if (!removed && isPaused(deps.baseDir)) return notify(ctx, "Casey: could not resume: could not delete the pause file.", "warning");
     pausedLogged.clear();
-    notify(ctx, removed ? "Casey reanudado en todas las sesiones." : "Casey no estaba pausado.", "info");
+    notify(ctx, removed ? "Casey resumed in all sessions." : "Casey was not paused.", "info");
   }
 
   const loadedIssue = deps.loaded.issues[0] ?? null;
@@ -356,20 +356,20 @@ export function createCasey(deps: CaseyDeps) {
       undefined,
     ),
 
-    /** Argument completions for `/casey` (the four subcommand keywords). */
+    /** Argument completions for `/casey` (the four English subcommand keywords). */
     completions: guard("completions", (prefix: string) => completions(prefix), null as ReturnType<typeof completions>),
 
-    /** `/casey <texto>`: enqueues a casey.request; synchronous, never awaits the network, never throws. */
+    /** `/casey <text>`: enqueues a casey.request; synchronous, never awaits the network, never throws. */
     command: guard(
       "casey_command",
       (args: string, ctx: CaseyContext): void => {
         const text = (args ?? "").trim();
-        if (!text) return notify(ctx, "Uso: /casey <texto>", "warning");
+        if (!text) return notify(ctx, "Usage: /casey <text>", "warning");
         lastCtx = ctx;
         const sub = parseSubcommand(text);
         if (sub) return runSubcommand(sub, ctx);
         if (!active) {
-          return notify(ctx, "Casey no está disponible (desactivado o sin configurar); no se envió nada.", "warning");
+          return notify(ctx, "Casey is unavailable (disabled or not configured); nothing was sent.", "warning");
         }
         const sessionId = ctx.sessionManager.getSessionId();
         const state: SessionState = ctx.isIdle?.() === false ? "working" : "idle";
@@ -388,7 +388,7 @@ export function createCasey(deps: CaseyDeps) {
           id: request.id,
           text: request.text.slice(0, REQUEST_TEXT_SHOWN),
           at: new Date(clock()).toISOString(),
-          status: "enviado",
+          status: "sent",
         });
         emit(ctx, "casey.request", state, { request });
         replied.delete(sessionId);
@@ -396,7 +396,7 @@ export function createCasey(deps: CaseyDeps) {
         try {
           setStatus(ctx, pendingChip(n));
           refreshWidget(ctx);
-          notify(ctx, `Enviado a Casey (${request.id.slice(0, 8)})`, "info");
+          notify(ctx, `Sent to Casey (${request.id.slice(0, 8)})`, "info");
         } catch (err) {
           log.warn("ui update failed", { error: (err as Error).message });
         }
@@ -424,16 +424,16 @@ export function createCasey(deps: CaseyDeps) {
       { action: "continue" } as { action: "continue" },
     ),
 
-    /** `/casey-nota <texto>`: a note card in the chat, without an LLM turn. */
-    caseyNota: guard(
-      "casey_nota",
+    /** `/casey-note <text>` (and its deprecated alias `/casey-nota`): a note card in the chat, without an LLM turn. */
+    caseyNote: guard(
+      "casey_note",
       (args: string, ctx: CaseyContext, send: SendMessage): void => {
         const text = (args ?? "").trim();
-        if (!text) return notify(ctx, "Uso: /casey-nota <texto>", "warning");
+        if (!text) return notify(ctx, "Usage: /casey-note <text>", "warning");
         const content = text.startsWith(CASEY_PREFIX) ? text : `${CASEY_PREFIX} ${text}`;
-        const r = send({ customType: "casey.nota", content, display: true }, { triggerTurn: false });
+        const r = send({ customType: "casey.note", content, display: true }, { triggerTurn: false });
         if (r && typeof (r as Promise<unknown>).catch === "function") {
-          (r as Promise<unknown>).catch((err: Error) => log.error("casey-nota failed", { error: err.message }));
+          (r as Promise<unknown>).catch((err: Error) => log.error("casey-note failed", { error: err.message }));
         }
       },
       undefined,

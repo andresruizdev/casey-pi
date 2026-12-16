@@ -10,8 +10,8 @@ export function safeName(sessionId: string): string {
   return sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || "unknown";
 }
 
-export type RequestStatus = "enviado" | "respondido" | "fallido";
-export type LastStatus = "en cola" | "entregado" | "fallido";
+export type RequestStatus = "sent" | "replied" | "failed";
+export type LastStatus = "queued" | "delivered" | "failed";
 
 export interface RequestRecord {
   id: string;
@@ -39,8 +39,15 @@ export const PENDING_MAX = 20;
 export const REQUESTS_MAX = 10;
 export const REQUEST_TEXT_SHOWN = 80;
 
-const REQUEST_STATUSES: readonly string[] = ["enviado", "respondido", "fallido"];
-const LAST_STATUSES: readonly string[] = ["en cola", "entregado", "fallido"];
+/** Accepted on disk; state files written by the Spanish version use the legacy names. */
+const REQUEST_STATUSES: Record<string, RequestStatus> = {
+  sent: "sent", replied: "replied", failed: "failed",
+  enviado: "sent", respondido: "replied", fallido: "failed",
+};
+const LAST_STATUSES: Record<string, LastStatus> = {
+  queued: "queued", delivered: "delivered", failed: "failed",
+  "en cola": "queued", entregado: "delivered", fallido: "failed",
+};
 
 function str(value: unknown): value is string {
   return typeof value === "string";
@@ -50,8 +57,8 @@ function readRequests(value: unknown): RequestRecord[] {
   if (!Array.isArray(value)) return [];
   const out: RequestRecord[] = [];
   for (const r of value as Partial<RequestRecord>[]) {
-    if (r && str(r.id) && str(r.text) && str(r.at) && str(r.status) && REQUEST_STATUSES.includes(r.status)) {
-      out.push({ id: r.id, text: r.text.slice(0, REQUEST_TEXT_SHOWN), at: r.at, status: r.status });
+    if (r && str(r.id) && str(r.text) && str(r.at) && str(r.status) && Object.hasOwn(REQUEST_STATUSES, r.status)) {
+      out.push({ id: r.id, text: r.text.slice(0, REQUEST_TEXT_SHOWN), at: r.at, status: REQUEST_STATUSES[r.status]! });
     }
   }
   return out.slice(-REQUESTS_MAX);
@@ -59,8 +66,8 @@ function readRequests(value: unknown): RequestRecord[] {
 
 function readLast(value: unknown): LastEvent | null {
   const l = value as Partial<LastEvent> | null;
-  if (l && str(l.type) && typeof l.seq === "number" && str(l.at) && str(l.status) && LAST_STATUSES.includes(l.status)) {
-    return { type: l.type, seq: l.seq, at: l.at, status: l.status };
+  if (l && str(l.type) && typeof l.seq === "number" && str(l.at) && str(l.status) && Object.hasOwn(LAST_STATUSES, l.status)) {
+    return { type: l.type, seq: l.seq, at: l.at, status: LAST_STATUSES[l.status]! };
   }
   return null;
 }
@@ -179,10 +186,10 @@ export class SeqStore {
     return true;
   }
 
-  /** A reply arrived: every pending request becomes `respondido` and the pending list is emptied. */
+  /** A reply arrived: every pending request becomes `replied` and the pending list is emptied. */
   respondPending(sessionId: string): void {
     const state = this.state(sessionId);
-    for (const r of state.requests) if (state.pending.includes(r.id)) r.status = "respondido";
+    for (const r of state.requests) if (state.pending.includes(r.id)) r.status = "replied";
     state.pending = [];
     this.save(sessionId, state);
   }
