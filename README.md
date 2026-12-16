@@ -22,7 +22,7 @@ pi install ./casey-pi
 pi install git:github.com/andresruizdev/casey-pi@v0.1.0
 ```
 
-With Gentle Shell use `gentle-shell install <source>` instead of `pi install`; `gentle-shell list` shows what is installed and `gentle-shell remove <source>` uninstalls it. Installing a tag keeps your sessions on a fixed version while you work on a checkout.
+With Gentle Shell use `gentle-shell install <source>` instead of `pi install`; `gentle-shell list` shows what is installed and `gentle-shell remove <source>` uninstalls it. Installing a tag keeps your sessions on a fixed version while you work on a checkout. Day-to-day operation on a host (upgrades, rollback, troubleshooting) is in [docs/OPERATIONS.md](./docs/OPERATIONS.md); plans are in [ROADMAP.md](./ROADMAP.md).
 
 The extension is inert until a webhook URL and a shared secret are configured (see below). Problems are written to the local log, never surfaced as agent errors.
 
