@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerCasey } from "../extensions/casey.ts";
@@ -78,4 +78,28 @@ test("S2/S3: the /casey description lists only English keywords", async () => {
   assert.doesNotMatch(d, /estado|lista|pausar|reanudar|texto/i);
   const values = (f.options.get("casey")!.getArgumentCompletions!("") as { value: string }[]).map((i) => i.value);
   assert.deepEqual(values, ["status", "list", "pause", "resume"]);
+});
+
+test("deprecated Spanish aliases log one casey.log line per use; English names log none", async () => {
+  const f = fakePi();
+  const dir = agentDir();
+  await registerCasey(f.pi, { agentDir: dir, loadTui: async () => null });
+  const ctx = { hasUI: false, cwd: "/w", sessionManager: { getSessionId: () => "s1", getSessionFile: () => undefined, getSessionName: () => undefined } };
+  const readAliases = () => {
+    let text = "";
+    try {
+      text = readFileSync(join(dir, "casey", "casey.log"), "utf8");
+    } catch {
+      return [];
+    }
+    return text.trim().split("\n").map((l) => JSON.parse(l)).filter((j) => j.msg === "deprecated alias used").map((j) => j.alias);
+  };
+  await f.options.get("casey-note")!.handler("hola", ctx);
+  await f.options.get("casey")!.handler("status", ctx);
+  assert.deepEqual(readAliases(), []);
+  await f.options.get("casey-nota")!.handler("hola", ctx);
+  await f.options.get("casey")!.handler("estado", ctx);
+  await f.options.get("casey")!.handler("  Pausar ", ctx);
+  await f.options.get("casey")!.handler("estado del build?", ctx);
+  assert.deepEqual(readAliases(), ["/casey-nota", "/casey estado", "/casey pausar"]);
 });

@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import type { LoadedConfig } from "./config.ts";
 import type { Logger } from "./log.ts";
 import { buildContextMessages, buildEvent, makeExcerpt, requestText, type EventType, type Outcome, type CaseyEvent, type CaseyRequest, type SessionState } from "./payload.ts";
-import { completions, formatStatus, formatList, parseSubcommand, widgetLines, type Subcommand } from "./commands.ts";
+import { completions, deprecatedAlias, formatStatus, formatList, parseSubcommand, widgetLines, type Subcommand } from "./commands.ts";
 import { isPaused, pauseInfo, resume, setPaused } from "./pause.ts";
 import { sweepRetention } from "./retention.ts";
 import { createSender, Debouncer, type DeliveryOutcome, type Sender } from "./sender.ts";
@@ -367,6 +367,8 @@ export function createCasey(deps: CaseyDeps) {
         if (!text) return notify(ctx, "Usage: /casey <text>", "warning");
         lastCtx = ctx;
         const sub = parseSubcommand(text);
+        const alias = deprecatedAlias(text);
+        if (alias) log.warn("deprecated alias used", { alias: `/casey ${alias}` });
         if (sub) return runSubcommand(sub, ctx);
         if (!active) {
           return notify(ctx, "Casey is unavailable (disabled or not configured); nothing was sent.", "warning");
