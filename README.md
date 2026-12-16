@@ -2,7 +2,7 @@
 
 **Casey for Grok Bot** — a pi / Gentle Shell extension that reports what your coding sessions are doing. When a session finishes, hits an error, or waits for your decision, the extension sends an HMAC-signed webhook POST to a gateway you configure, so a remote agent (Casey) can follow sessions running on a host.
 
-**Status:** v0.1, phase F2 — `settled`, `waiting` and `error` notifications, with config, local log and a persistent outbox.
+**Status:** v0.1.0 — session notifications (`settled`, `waiting`, `error`), `/casey` requests and notes, status chip and widget, machine-wide pause, and the `gs` CLI to list, read, follow and (with `--confirm`) write to sessions. See [CHANGELOG.md](./CHANGELOG.md).
 
 ## Requirements
 
@@ -15,12 +15,14 @@
 # Quick try, for the current run only
 pi -e ./casey-pi
 
-# Install from a local checkout
+# Install from a local checkout (every session loads whatever that checkout contains)
 pi install ./casey-pi
 
-# Once published
+# Install a fixed release (recommended for daily use; needs git access to the repository)
 pi install git:github.com/andresruizdev/casey-pi@v0.1.0
 ```
+
+With Gentle Shell use `gentle-shell install <source>` instead of `pi install`; `gentle-shell list` shows what is installed and `gentle-shell remove <source>` uninstalls it. Installing a tag keeps your sessions on a fixed version while you work on a checkout.
 
 The extension is inert until a webhook URL and a shared secret are configured (see below). Problems are written to the local log, never surfaced as agent errors.
 
