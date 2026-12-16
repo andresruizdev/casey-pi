@@ -15,6 +15,13 @@ const DESCRIPTIONS: Record<Subcommand, string> = {
 };
 
 /** Exact keyword rule: the whole argument must be one keyword (trimmed, case-insensitive). */
+/** The deprecated Spanish alias used in `args` (e.g. "estado"), or null. */
+export function deprecatedAlias(args: string): string | null {
+  if (typeof args !== "string") return null;
+  const word = args.trim().toLowerCase();
+  return Object.hasOwn(ALIASES, word) ? word : null;
+}
+
 export function parseSubcommand(args: string): Subcommand | null {
   if (typeof args !== "string") return null;
   const word = args.trim().toLowerCase();

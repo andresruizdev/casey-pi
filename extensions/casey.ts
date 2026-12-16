@@ -51,7 +51,11 @@ export async function registerCasey(pi: ExtensionAPI, opts: RegisterOptions = {}
   // Deprecated Spanish alias, kept for the Grok Bot routine until it moves to /casey-note.
   pi.registerCommand("casey-nota", {
     description: "Deprecated alias of /casey-note",
-    handler: noteHandler,
+    handler: async (args, ctx) => {
+      // Logged so we can tell when no caller uses the alias any more (then remove it).
+      log.warn("deprecated alias used", { alias: "/casey-nota" });
+      return noteHandler(args, ctx);
+    },
   });
   pi.on("session_shutdown", (event, ctx) => handlers.sessionShutdown(event, ctx));
 
