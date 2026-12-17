@@ -1,10 +1,10 @@
 # Gateway contract (F5)
 
-What the Grok Bot gateway and its agent (Casey) do with the events casey-pi sends. Part 1 is the contract casey-pi already implements in v0.1.0 and must be followed as written. Part 2 is the proposed triage policy for the Grok Bot side. Part 3 lists the F5 work that is not built yet.
+What the Grok Bot gateway and its agent (Casey) do with the events casey-pi sends. Part 1 is the contract casey-pi implements (v0.1.0, plus the reply fix in PR #14 where marked) and must be followed as written. Part 2 is the proposed notification profiles and triage for the Grok Bot side, and Part 2b how Grok Bot splits the work between its webhook routine and its parent agent. Part 3 lists the F5 work that is not built yet.
 
 Audience: the Grok Bot gateway and the Casey routine. Field-level details live in [README.md](../README.md) (Events, Payload, Webhook security, Delivery guarantees).
 
-## Part 1 — Contract (implemented by casey-pi v0.1.0)
+## Part 1 — Contract (implemented by casey-pi)
 
 ### Transport
 
@@ -34,13 +34,14 @@ Consequences for the gateway:
 - Do not redirect; redirects are not followed.
 - Respond within 5 s; do the triage after answering.
 - The same event can arrive more than once (retry after a timeout whose request actually succeeded, session resumed with a pending outbox). Keep processed ids for at least **7 days** in a persistent store.
+- If the gateway answers `2xx` and then loses the event, casey-pi does **not** send it again. Losing an event after `2xx` is the gateway's responsibility.
 
 ### Ordering
 
 - `seq` increases per session (`session.piId`) and survives agent restarts. Within one session events are sent in order, but a retry after a gateway outage can deliver them late.
 - Different sessions are independent; there is no global order.
 - To know a session's current state, keep the event with the highest `seq` per `session.piId`; an older `seq` arriving late updates history, not the current state.
-- A `session.waiting` that was not sent yet is **superseded** (removed) when a newer event of the same session is queued, so a late "waiting" is usually stale: check that it is still the newest event of its session before alerting.
+- A `session.waiting` that was never attempted is **superseded** (removed) when a newer event of the same session is queued. A `waiting` that already had a failed attempt is **not** removed and can arrive late, after newer events. The gateway must **always** confirm that a `waiting` is the highest `seq` of its session before alerting.
 
 ### Payload fields that matter for triage
 
@@ -52,7 +53,8 @@ Consequences for the gateway:
 | `host` | Machine name from the casey-pi config. |
 | `type` | See the table below. |
 | `session.piId` | Stable session id; `gs read/tail/send <piId>` accepts it. |
-| `session.title`, `session.cwd` | Human labels (title is redacted). `session.file` is a local path; do not show it. `session.relayId` is always `null` in v0.1. |
+| `session.title`, `session.cwd` | Human labels (title is redacted). `session.relayId` is always `null` in v0.1. |
+| `session.file` | Local path of the session file. **Never show or forward it.** |
 | `state` | `working`, `idle`, `waiting` or `error`. |
 | `outcome` | `completed`, `aborted`, `error` or `null`. |
 | `prompt` | Only for `session.waiting`: `{ kind, title }`, no options. |
@@ -78,22 +80,42 @@ Consequences for the gateway:
 
 | Goal | Channel | Effect |
 |------|---------|--------|
-| Inform the user (answer a question, status, "done") | The message `/casey-note <full answer text>` over the session RPC | A `casey.note` card in the chat. **No agent turn starts.** Send the real text, not a placeholder such as `Note`. |
+| Inform the user (answer a question, status, "done") | The message `/casey-note (re: <requestId>) <full answer text>` over the session RPC (`(re: ...)` only when it answers a `casey.request`) | A `casey.note` card in the chat. **No agent turn starts.** Send the real text, not a placeholder such as `Note`. |
 | Make the session agent act | `gs send <piId> "<text>" --confirm --re <requestId>` | A `[Casey] (re: <requestId>) ...` user message; the agent runs a turn. |
 | Read before answering | `gs read <piId> [--last N]`, `gs read <piId> --last-text`, `gs tail <piId>` | Read-only. |
 
 Rules:
 
 - **Default to `/casey-note`.** Use `gs send` only when the user explicitly asked Casey to make the session do something. Under YOLO permissions a sent message can lead the agent to commit or push.
-- Always include `--re <request.id>` when answering a `casey.request`, so the session marks that request as `replied`.
+- When answering a `casey.request`, always name it: `(re: <request.id>)` at the start of the note, or `--re <request.id>` with `gs send`. Only that request becomes `replied` (the full id or a unique prefix of a pending one). An id that matches no pending request, or more than one, marks nothing and is logged on the host as `reply id not found` / `reply id ambiguous`. *(Requires the fix in PR #14; v0.1.0 marks every pending request on a `[Casey]` RPC message and none on a note.)*
+- A note without `(re: ...)` leaves pending requests alone. A `[Casey]` RPC message without `(re: ...)` marks every pending request of the session.
+- Identify the bot after the prefix as `(Casey Code) ...`, or use no label. Never start a note or a `gs send` text with `[Casey Code]`: the plugin does not take it as the prefix and the message shows as `[Casey] [Casey Code] ...`.
 - Never answer approval prompts. `gs` cannot do it by design; do not look for another way.
 - A message starting with `[Casey]` is the only marker the session uses to recognize Casey; do not impersonate the user without it.
 - Never put secrets or data from other sessions into a note or a sent message.
 - The deprecated `/casey-nota` alias still works but will be removed; use `/casey-note`.
 
-## Part 2 — Triage policy (proposed for Grok Bot)
+## Part 2 — Notification profiles and triage (proposed for Grok Bot)
 
-Goal: the user hears about what needs them, and nothing else in real time.
+Which events reach the user live is a user preference, not a fixed rule. Two profiles; the user picks one and can change it.
+
+### Live profile (default — what the user asked for)
+
+Every event is announced live, with a color per type:
+
+| Event | Live message |
+|-------|--------------|
+| `session.settled` `completed` | 🟢 completed |
+| `session.settled` `aborted` | 🟠 aborted |
+| `session.waiting` | 🟡 waiting — `prompt.kind`: `prompt.title` |
+| `session.error` | 🔴 error — `excerpt` |
+| `session.started` / `session.resumed` | 🔵 started / resumed |
+
+The 🔵 events are off by default in casey-pi: they need `"events": { "started": true, "resumed": true }` in the host's `casey.json`, and take effect when each session reloads the extension. The rules below (highest `seq` before a 🟡, collapsing repeated 🔴, never twice the same `id`) still apply.
+
+### Quiet profile (alternative)
+
+Only what needs the user is live; the rest goes to the digest.
 
 | Event | Action | Notify the user now? |
 |-------|--------|----------------------|
@@ -105,18 +127,30 @@ Goal: the user hears about what needs them, and nothing else in real time.
 | `session.resumed` | Mark the open `waiting` alert as resolved (edit or close it if the channel allows). | No. |
 | `session.started` | Record for the digest. | No. |
 
-Handling a `casey.request`:
+### Handling a `casey.request` (both profiles)
 
 1. Read `request.text` and `request.context` (cwd, title, state, last 6 redacted messages). Read more with `gs read` only if needed.
-2. Informational request → answer with `/casey-note` only.
+2. Informational request → answer with `/casey-note (re: <request.id>) <text>` only.
 3. Request to make the session do something → `gs send --confirm --re <request.id>` with a precise instruction. If the intent is unclear, ask with a note instead of acting.
 4. Answer each request once. If the session already shows a `[Casey] (re: <id>)` message, do not answer again (duplicates and retries are possible).
 
-Quiet rules:
+### Rules for both profiles
 
 - Respect a user-level "do not disturb" in Grok Bot on top of the machine `pause`; queue non-urgent alerts for the digest.
 - Never notify the same event `id` twice, and never alert for a `waiting` superseded by a newer event of its session.
 - Do not repeat excerpts in group or shared channels; they can still contain data the pattern redaction does not catch.
+
+## Part 2b — How Grok Bot splits the work
+
+The contract in Part 1 is for the gateway as a whole. In Grok Bot it is shared by two pieces:
+
+| Piece | Does | Does not have |
+|-------|------|---------------|
+| **Webhook routine** (light receiver) | The platform verifies the `t=,v1=` signature (`set_sender_secret`) and triggers the routine; the routine hands the event to the parent agent. | Its own storage, SSH. |
+| **Parent agent** | Deduplication by `id` (7 days), current state by highest `seq`, collapsing errors, the digest, and every answer through `gs` / `/casey-note`. | — |
+
+- The parent keeps its state (processed ids, highest `seq` per session, open alerts, answered requests) in a **file on the box**. Without that file there is no deduplication or ordering, and a request can be answered twice.
+- **Assumption to verify:** the routine does not choose the HTTP status; the platform answers `2xx` before the routine runs. If so, the `429`/`503` advice in Part 1 cannot be applied, and delivery depends on the platform handing every accepted event to the routine. An event lost after that `2xx` is not re-sent by casey-pi.
 
 ## Part 3 — F5 work not built yet
 
@@ -129,7 +163,7 @@ Quiet rules:
 
 Open questions for the Grok Bot side:
 
-1. Notification channel(s) and quiet hours.
+1. Notification channel(s), quiet hours, and how the user switches between the live and quiet profiles.
 2. Digest frequency (daily? on demand?) and retention of stored events.
 3. Heartbeat interval and pause behavior (see above).
 4. How the user turns auto-continue on and off for a session.
