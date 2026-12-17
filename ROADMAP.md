@@ -25,7 +25,7 @@ Verified on a real host: V3 (permission approvals produce `session.waiting`), V5
 
 ### F5 — Grok Bot side
 
-- Gateway contract document: what Casey does on each event type (`session.settled`, `session.waiting`, `session.error`, `casey.request`), when to notify the user and when to stay quiet, deduplication by the signed body `id`.
+- Gateway contract document: **written** in [docs/GATEWAY.md](./docs/GATEWAY.md) (contract, proposed triage policy, open questions).
 - Digest of session activity and a dashboard page in Grok Bot.
 - Heartbeat event (RF-15) so the gateway can detect a dead plugin.
 - Auto-continue only with an explicit per-session instruction (RF-14, Q5).
