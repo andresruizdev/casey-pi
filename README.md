@@ -212,6 +212,8 @@ export function accept(key, headers, rawBody) {
 }
 ```
 
+What the gateway should do with each event type (status codes, ordering, triage) is in [docs/GATEWAY.md](./docs/GATEWAY.md).
+
 `src/sign.ts` exports `verify(key, headers, body)`, which does the signature and age checks (and `parseSignature(header)`). `scripts/receiver.ts` is a small reference receiver.
 
 ## Delivery guarantees
