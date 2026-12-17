@@ -38,10 +38,10 @@ Consequences for the gateway:
 
 ### Ordering
 
-- `seq` increases per session (`session.piId`) and survives agent restarts. Within one session events are sent in order, but a retry after a gateway outage can deliver them late.
+- `seq` increases per session (`session.piId`) and survives agent restarts. It can restart from 1 for a session whose casey-pi state file was removed (retention deletes state untouched for 30 days with an empty outbox) or was unreadable/corrupt. Within one session events are sent in order, but a retry after a gateway outage can deliver them late.
 - Different sessions are independent; there is no global order.
-- To know a session's current state, keep the event with the highest `seq` per `session.piId`; an older `seq` arriving late updates history, not the current state.
-- A `session.waiting` that was never attempted is **superseded** (removed) when a newer event of the same session is queued. A `waiting` that already had a failed attempt is **not** removed and can arrive late, after newer events. The gateway must **always** confirm that a `waiting` is the highest `seq` of its session before alerting.
+- To know a session's current state, keep the newest event per `session.piId`. An event is newer when its `seq` is higher **or** its `ts` is later than the stored newest event; an older `seq` with an earlier `ts` arriving late updates history, not the current state. A lower `seq` with a later `ts` means a reset: adopt it as the new current state and baseline.
+- A `session.waiting` that was never attempted is **superseded** (removed) when a newer event of the same session is queued. A `waiting` that already had a failed attempt is **not** removed and can arrive late, after newer events. The gateway must **always** confirm that a `waiting` is the newest event of its session (see above) before alerting.
 
 ### Payload fields that matter for triage
 
@@ -111,7 +111,7 @@ Every event is announced live, with a color per type:
 | `session.error` | 🔴 error — `excerpt` |
 | `session.started` / `session.resumed` | 🔵 started / resumed |
 
-The 🔵 events are off by default in casey-pi: they need `"events": { "started": true, "resumed": true }` in the host's `casey.json`, and take effect when each session reloads the extension. The rules below (highest `seq` before a 🟡, collapsing repeated 🔴, never twice the same `id`) still apply.
+The 🔵 events are off by default in casey-pi: they need `"events": { "started": true, "resumed": true }` in the host's `casey.json`, and take effect when each session reloads the extension. The rules below (newest event of the session before a 🟡, collapsing repeated 🔴, never twice the same `id`) still apply.
 
 ### Quiet profile (alternative)
 
@@ -120,7 +120,7 @@ Only what needs the user is live; the rest goes to the digest.
 | Event | Action | Notify the user now? |
 |-------|--------|----------------------|
 | `casey.request` | Handle it (see below). | It *is* the user talking; reply in the session. Notify outside only if the user asked for it. |
-| `session.waiting` | Check it is still the newest event of the session (highest `seq`). If yes, alert with host, session title, `prompt.kind`, `prompt.title`. | **Yes**, once per waiting episode. |
+| `session.waiting` | Check it is still the newest event of the session (see Ordering). If yes, alert with host, session title, `prompt.kind`, `prompt.title`. | **Yes**, once per waiting episode. |
 | `session.error` | Alert with host, session title and `excerpt`. Collapse repeated errors of the same session within 10 minutes into one alert. | **Yes** (collapsed). |
 | `session.settled` `completed` | Record for the digest. | No — unless the user asked to be told when this session finishes, or the previous event of the session was `waiting` or `error` (then send a short "back to normal" follow-up). |
 | `session.settled` `aborted` | Record for the digest. | No. |
@@ -147,9 +147,9 @@ The contract in Part 1 is for the gateway as a whole. In Grok Bot it is shared b
 | Piece | Does | Does not have |
 |-------|------|---------------|
 | **Webhook routine** (light receiver) | The platform verifies the `t=,v1=` signature (`set_sender_secret`) and triggers the routine; the routine hands the event to the parent agent. | Its own storage, SSH. |
-| **Parent agent** | Deduplication by `id` (7 days), current state by highest `seq`, collapsing errors, the digest, and every answer through `gs` / `/casey-note`. | — |
+| **Parent agent** | Deduplication by `id` (7 days), current state by newest event (see Ordering), collapsing errors, the digest, and every answer through `gs` / `/casey-note`. | — |
 
-- The parent keeps its state (processed ids, highest `seq` per session, open alerts, answered requests) in a **file on the box**. Without that file there is no deduplication or ordering, and a request can be answered twice.
+- The parent keeps its state (processed ids, newest event per session, open alerts, answered requests) in a **file on the box**. Without that file there is no deduplication or ordering, and a request can be answered twice.
 - **Assumption to verify:** the routine does not choose the HTTP status; the platform answers `2xx` before the routine runs. If so, the `429`/`503` advice in Part 1 cannot be applied, and delivery depends on the platform handing every accepted event to the routine. An event lost after that `2xx` is not re-sent by casey-pi.
 
 ## Part 3 — F5 work not built yet
@@ -157,7 +157,7 @@ The contract in Part 1 is for the gateway as a whole. In Grok Bot it is shared b
 | Item | Side | Notes |
 |------|------|-------|
 | Digest | Grok Bot | Periodic summary per host and session: settled/aborted/errors, turns, last excerpt, open waiting prompts. Built from stored events; needs no casey-pi change. |
-| Dashboard | Grok Bot | Current state per session (highest `seq`), open waiting prompts, recent errors, pending `casey.request`s, last time each host was heard from. |
+| Dashboard | Grok Bot | Current state per session (newest event), open waiting prompts, recent errors, pending `casey.request`s, last time each host was heard from. |
 | Heartbeat (RF-15) | casey-pi + Grok Bot | casey-pi would send `type: "heartbeat"` periodically per process so the gateway can tell "idle" from "plugin dead". Until then, the gateway must not treat a silent host as down. Proposed: every 15 min; gateway flags a host after 3 missed beats. Interval and whether a paused machine still beats are open decisions. |
 | Auto-continue (RF-14) | casey-pi + Grok Bot | Casey sends a `gs send` continuation only for sessions that carry an explicit per-session instruction from the user. Never by default. How the instruction is recorded and expires is an open decision. |
 
