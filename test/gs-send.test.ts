@@ -97,6 +97,9 @@ test("S10: --re builds '[Casey] (re: <id>) text'; an existing prefix is not doub
   assert.equal(buildMessage("hola"), "[Casey] hola");
   assert.equal(buildMessage("[Casey] hola"), "[Casey] hola");
   assert.equal(buildMessage("[Casey] hola", "r1"), "[Casey] (re: r1) hola");
+  assert.equal(buildMessage("[Casey]Code hola"), "[Casey] [Casey]Code hola", "prefix removed only as a whole word");
+  assert.equal(buildMessage("[Casey Code] hola"), "[Casey] [Casey Code] hola");
+  assert.equal(buildMessage("[Casey]", "r1"), "[Casey] (re: r1) ");
   await withFake({}, async (s) => {
     assert.equal((await run(s.env, ["send", ID, "[Casey]", "ya", "--re", "req-42", "--confirm"])).code, 0);
     assert.equal(prompts(s)[0].message, "[Casey] (re: req-42) ya");

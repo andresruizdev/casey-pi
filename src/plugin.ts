@@ -52,6 +52,29 @@ interface MessageLike {
 const SHUTDOWN_FLUSH_MS = 1000;
 const CASEY_PREFIX = "[Casey]";
 const CHIP_REPLIED = "Casey replied";
+/** `[Casey]` as a whole word at the start: "[Casey]Code" is not the prefix. */
+const PREFIX_WORD = /^\[Casey\](?:\s|$)/;
+
+/**
+ * The `<id>` of `(re: <id>)` when it comes first after an optional `[Casey]` prefix and any
+ * leading parenthesized labels such as `(Casey Code)`; null otherwise. Single forward scan.
+ */
+export function replyRef(text: string): string | null {
+  const t = text.trim();
+  let i = 0;
+  if (t.startsWith(CASEY_PREFIX)) i = CASEY_PREFIX.length;
+  for (;;) {
+    while (i < t.length && /\s/.test(t[i]!)) i++;
+    if (t[i] !== "(") return null;
+    const close = t.indexOf(")", i);
+    if (close < 0) return null;
+    const inner = t.slice(i + 1, close);
+    if (inner.includes("(")) return null;
+    const m = /^re:\s*([^)\s]+)\s*$/.exec(inner);
+    if (m) return m[1]!;
+    i = close + 1;
+  }
+}
 const TOAST_INTERVAL_MS = 10 * 60_000;
 
 export type SendMessage = (
@@ -95,6 +118,20 @@ export function createCasey(deps: CaseyDeps) {
   /** Last UI context seen: sender callbacks arrive outside any handler. */
   let lastCtx: CaseyContext | null = null;
   let lastToastAt = -Infinity;
+
+  /** Marks the request named by a reply; logs and returns false when the id is unknown or ambiguous. */
+  function markReply(sessionId: string, ref: string): boolean {
+    const result = seqs.respondRequest(sessionId, ref);
+    if (result === "replied") return true;
+    log.warn(result === "ambiguous" ? "reply id ambiguous" : "reply id not found", { re: ref });
+    return false;
+  }
+
+  function showReplied(ctx: CaseyContext, sessionId: string): void {
+    replied.add(sessionId);
+    setStatus(ctx, CHIP_REPLIED);
+    refreshWidget(ctx);
+  }
 
   /** Widget `casey`: pending requests (max 6 lines), cleared when none are pending. */
   function refreshWidget(ctx: CaseyContext): void {
@@ -412,12 +449,11 @@ export function createCasey(deps: CaseyDeps) {
       (event: { text: string; source: string }, ctx: CaseyContext): { action: "continue" } => {
         if (!active) return { action: "continue" };
         const sessionId = ctx.sessionManager.getSessionId();
-        if (event.source === "rpc" && typeof event.text === "string" && event.text.startsWith(CASEY_PREFIX)) {
+        if (event.source === "rpc" && typeof event.text === "string" && PREFIX_WORD.test(event.text)) {
           lastCtx = ctx;
-          seqs.respondPending(sessionId);
-          replied.add(sessionId);
-          setStatus(ctx, CHIP_REPLIED);
-          refreshWidget(ctx);
+          const ref = replyRef(event.text);
+          if (ref === null) seqs.respondPending(sessionId);
+          if (ref === null || markReply(sessionId, ref)) showReplied(ctx, sessionId);
         } else if (replied.delete(sessionId)) {
           setStatus(ctx, pendingChip(seqs.pendingCount(sessionId)));
         }
@@ -432,10 +468,16 @@ export function createCasey(deps: CaseyDeps) {
       (args: string, ctx: CaseyContext, send: SendMessage): void => {
         const text = (args ?? "").trim();
         if (!text) return notify(ctx, "Usage: /casey-note <text>", "warning");
-        const content = text.startsWith(CASEY_PREFIX) ? text : `${CASEY_PREFIX} ${text}`;
+        const content = PREFIX_WORD.test(text) ? text : `${CASEY_PREFIX} ${text}`;
         const r = send({ customType: "casey.note", content, display: true }, { triggerTurn: false });
         if (r && typeof (r as Promise<unknown>).catch === "function") {
           (r as Promise<unknown>).catch((err: Error) => log.error("casey-note failed", { error: err.message }));
+        }
+        // Only a note that names a request answers it; plain notes leave pending requests alone.
+        const ref = replyRef(content);
+        if (active && ref !== null) {
+          const sessionId = ctx.sessionManager.getSessionId();
+          if (markReply(sessionId, ref)) showReplied(ctx, sessionId);
         }
       },
       undefined,

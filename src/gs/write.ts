@@ -11,7 +11,8 @@ export const CASEY_PREFIX = "[Casey] ";
 /** `[Casey] <text>` or `[Casey] (re: <id>) <text>`; an existing prefix is never doubled. */
 export function buildMessage(text: string, re?: string): string {
   let body = text.trim();
-  if (body.startsWith(CASEY_PREFIX.trimEnd())) body = body.slice(CASEY_PREFIX.length - 1).trimStart();
+  // Only a whole-word prefix is removed: "[Casey]Code" is text, not the prefix.
+  if (/^\[Casey\](?:\s|$)/.test(body)) body = body.slice(CASEY_PREFIX.length - 1).trimStart();
   return `${CASEY_PREFIX}${re ? `(re: ${re}) ` : ""}${body}`;
 }
 
