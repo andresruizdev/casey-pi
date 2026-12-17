@@ -6,9 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
-- A reply with `(re: <requestId>)` marks only that request `replied` (full id or unique prefix); an unknown or ambiguous id marks nothing and is logged. Without `(re: ...)` a `[Casey]` RPC reply still marks every pending request.
+- A reply with `(re: <requestId>)` marks only that request `replied` (full id, or a unique prefix of at least 8 characters); an unknown, too short or ambiguous id marks nothing and is logged. Without `(re: ...)` a `[Casey]` RPC reply still marks every pending request.
 - `/casey-note (re: <requestId>) <text>` now marks that request `replied`; plain notes leave pending requests alone.
-- The `[Casey]` prefix is removed or kept only as a whole word in notes and `gs send` (`[Casey]Code ...` is text).
+- `(re: <requestId>)` is also recognized after leading parenthesized labels such as `(Casey Code)`; a `(re: ...)` later in the text is ignored.
+- The `[Casey]` prefix is removed or kept only as a whole word in notes, `gs send` and the RPC input handler (`[Casey]Code ...` is text).
 
 ## [0.1.0] - 2026-12-16
 

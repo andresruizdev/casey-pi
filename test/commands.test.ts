@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DEFAULTS, type CaseyConfig, type LoadedConfig } from "../src/config.ts";
 import type { CaseyEvent } from "../src/payload.ts";
 import type { Sender } from "../src/sender.ts";
-import { createCasey, type CaseyContext } from "../src/plugin.ts";
+import { createCasey, replyRef, type CaseyContext } from "../src/plugin.ts";
 import type { Logger } from "../src/log.ts";
 
 const made: string[] = [];
@@ -359,6 +359,82 @@ test("R4: a note without (re: <id>) or with an unknown id keeps every pending re
   assert.match(out, /sent dos/);
   assert.equal(c.statuses.length, before);
   assert.deepEqual(lines.filter((l) => /reply id/.test(l[1])), [["warn", "reply id not found", { re: "zzzz" }]]);
+});
+
+test("R4: (re: <id>) after parenthesized labels names the request, over RPC and in notes", () => {
+  const a = replyCase();
+  const ref = a.ids[0]!.slice(0, 8);
+  a.casey.input({ text: `[Casey] (Casey Code) (re: ${ref}) listo`, source: "rpc" }, a.c);
+  const out = a.listed();
+  assert.match(out, /replied uno/);
+  assert.match(out, /sent dos/);
+  const b = replyCase();
+  b.casey.caseyNote(`(Casey Code) (re: ${b.ids[1]!.slice(0, 8)}) ok`, b.c, () => {});
+  const out2 = b.listed();
+  assert.match(out2, /sent uno/);
+  assert.match(out2, /replied dos/);
+});
+
+test("R4: replyRef reads only leading labels; a (re: ...) in the body is not a reference", () => {
+  assert.equal(replyRef("[Casey] (Casey Code) (re: abcd1234) ok"), "abcd1234");
+  assert.equal(replyRef("(Casey Code) (re: abcd1234) ok"), "abcd1234");
+  assert.equal(replyRef("(re: abcd1234) ok"), "abcd1234");
+  assert.equal(replyRef("[Casey] hola (re: abcd1234)"), null);
+  assert.equal(replyRef("[Casey] (Casey Code) hola (re: abcd1234)"), null);
+  const t0 = Date.now();
+  assert.equal(replyRef("(x) ".repeat(50_000)), null);
+  assert.equal(replyRef("(" .repeat(200_000)), null);
+  assert.equal(replyRef("(x) ".repeat(50_000) + "(re: abcd1234)"), "abcd1234");
+  assert.equal(replyRef("[Casey] " + "a".repeat(200_000)), null);
+  assert.ok(Date.now() - t0 < 2000, "linear time");
+});
+
+test("R4: over RPC only the whole-word [Casey] prefix is a reply", () => {
+  const { casey, c, ids, listed } = replyCase();
+  const before = c.statuses.length;
+  casey.input({ text: `[Casey]Code (re: ${ids[0]}) x`, source: "rpc" }, c);
+  casey.input({ text: "[Casey]Code hi", source: "rpc" }, c);
+  const out = listed();
+  assert.match(out, /sent uno/);
+  assert.match(out, /sent dos/);
+  assert.equal(c.statuses.length, before, "chip untouched");
+  casey.input({ text: "[Casey] hi", source: "rpc" }, c);
+  assert.match(listed(), /replied uno[\s\S]*replied dos|replied dos[\s\S]*replied uno/);
+  const r2 = replyCase();
+  r2.casey.input({ text: "[Casey]", source: "rpc" }, r2.c);
+  assert.deepEqual(r2.c.statuses.at(-1), ["casey", "Casey replied"]);
+});
+
+test("R4: a 7-char prefix marks nothing and logs reply id not found", () => {
+  const { casey, c, ids, lines, listed } = replyCase();
+  const ref = ids[0]!.slice(0, 7);
+  casey.input({ text: `[Casey] (re: ${ref}) x`, source: "rpc" }, c);
+  casey.caseyNote(`(re: ${ref}) x`, c, () => {});
+  const out = listed();
+  assert.match(out, /sent uno/);
+  assert.match(out, /sent dos/);
+  assert.deepEqual(lines.filter((l) => /reply id/.test(l[1])), [
+    ["warn", "reply id not found", { re: ref }],
+    ["warn", "reply id not found", { re: ref }],
+  ]);
+});
+
+test("R4: /casey-note (re: <id>) while Casey is inactive still posts the note and marks nothing", () => {
+  const baseDir = tmpBase();
+  const on = setup({}, { baseDir });
+  const c0 = ctx();
+  on.casey.command("uno", c0);
+  const id = on.sent[0]!.request!.id;
+  const { casey } = setup({ enabled: false }, { baseDir });
+  const c = ctx();
+  const sent: { content: string }[] = [];
+  casey.caseyNote(`(re: ${id}) hola`, c, (m) => void sent.push(m as { content: string }));
+  assert.equal(sent[0]!.content, `[Casey] (re: ${id}) hola`);
+  assert.deepEqual(c.statuses, []);
+  const again = setup({}, { baseDir });
+  const c2 = ctx();
+  again.casey.sessionStart({}, c2);
+  assert.deepEqual(c2.statuses.at(-1), ["casey", "Casey: 1 pending"]);
 });
 
 test("R4: the note prefix is removed only as a whole word", () => {

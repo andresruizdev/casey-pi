@@ -55,10 +55,25 @@ const CHIP_REPLIED = "Casey replied";
 /** `[Casey]` as a whole word at the start: "[Casey]Code" is not the prefix. */
 const PREFIX_WORD = /^\[Casey\](?:\s|$)/;
 
-/** The `<id>` of `[Casey] (re: <id>) ...` (prefix optional), or null when the text names no request. */
+/**
+ * The `<id>` of `(re: <id>)` when it comes first after an optional `[Casey]` prefix and any
+ * leading parenthesized labels such as `(Casey Code)`; null otherwise. Single forward scan.
+ */
 export function replyRef(text: string): string | null {
-  const m = /^(?:\[Casey\]\s*)?\(re:\s*([^)\s]+)\s*\)/.exec(text.trim());
-  return m ? m[1]! : null;
+  const t = text.trim();
+  let i = 0;
+  if (t.startsWith(CASEY_PREFIX)) i = CASEY_PREFIX.length;
+  for (;;) {
+    while (i < t.length && /\s/.test(t[i]!)) i++;
+    if (t[i] !== "(") return null;
+    const close = t.indexOf(")", i);
+    if (close < 0) return null;
+    const inner = t.slice(i + 1, close);
+    if (inner.includes("(")) return null;
+    const m = /^re:\s*([^)\s]+)\s*$/.exec(inner);
+    if (m) return m[1]!;
+    i = close + 1;
+  }
 }
 const TOAST_INTERVAL_MS = 10 * 60_000;
 
@@ -104,7 +119,6 @@ export function createCasey(deps: CaseyDeps) {
   let lastCtx: CaseyContext | null = null;
   let lastToastAt = -Infinity;
 
-  /** Widget `casey`: pending requests (max 6 lines), cleared when none are pending. */
   /** Marks the request named by a reply; logs and returns false when the id is unknown or ambiguous. */
   function markReply(sessionId: string, ref: string): boolean {
     const result = seqs.respondRequest(sessionId, ref);
@@ -119,6 +133,7 @@ export function createCasey(deps: CaseyDeps) {
     refreshWidget(ctx);
   }
 
+  /** Widget `casey`: pending requests (max 6 lines), cleared when none are pending. */
   function refreshWidget(ctx: CaseyContext): void {
     const id = ctx.sessionManager.getSessionId();
     setWidget(ctx, widgetLines(seqs.requests(id), seqs.pendingIds(id)));
@@ -434,7 +449,7 @@ export function createCasey(deps: CaseyDeps) {
       (event: { text: string; source: string }, ctx: CaseyContext): { action: "continue" } => {
         if (!active) return { action: "continue" };
         const sessionId = ctx.sessionManager.getSessionId();
-        if (event.source === "rpc" && typeof event.text === "string" && event.text.startsWith(CASEY_PREFIX)) {
+        if (event.source === "rpc" && typeof event.text === "string" && PREFIX_WORD.test(event.text)) {
           lastCtx = ctx;
           const ref = replyRef(event.text);
           if (ref === null) seqs.respondPending(sessionId);
