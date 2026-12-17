@@ -49,6 +49,25 @@ test("S5: setRequestStatus and respondPending move only the right requests", () 
   assert.equal(s.pendingCount("s"), 0);
 });
 
+test("R4: respondRequest marks one request by full id or unique prefix; unknown or ambiguous marks nothing", () => {
+  const dir = tmp();
+  const s = new SeqStore(dir);
+  for (const id of ["ab12", "ab34", "cd56"]) {
+    s.addRequest("s", { ...rec(0), id });
+    s.addPending("s", id);
+  }
+  assert.equal(s.respondRequest("s", "ab"), "ambiguous");
+  assert.equal(s.respondRequest("s", "zz"), "not-found");
+  assert.equal(s.pendingCount("s"), 3);
+  assert.deepEqual(s.requests("s").map((r) => r.status), ["sent", "sent", "sent"]);
+  assert.equal(s.respondRequest("s", "ab3"), "replied");
+  assert.equal(s.respondRequest("s", "cd56"), "replied");
+  const again = new SeqStore(dir);
+  assert.deepEqual(again.requests("s").map((r) => r.status), ["sent", "replied", "replied"]);
+  assert.deepEqual(again.pendingIds("s"), ["ab12"]);
+  assert.equal(s.respondRequest("s", "ab"), "replied", "a replied request no longer competes for a prefix");
+});
+
 test("S5: last event status only changes when seq matches; corrupt requests are ignored", () => {
   const dir = tmp();
   const s = new SeqStore(dir);

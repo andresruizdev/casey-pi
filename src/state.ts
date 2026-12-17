@@ -194,6 +194,24 @@ export class SeqStore {
     this.save(sessionId, state);
   }
 
+  /**
+   * A reply names one request (`(re: <id>)`): the pending request whose id equals `ref` or is the
+   * only one starting with it becomes `replied`. Unknown or ambiguous references change nothing.
+   */
+  respondRequest(sessionId: string, ref: string): "replied" | "not-found" | "ambiguous" {
+    const state = this.state(sessionId);
+    const exact = state.pending.find((id) => id === ref);
+    const matches = exact ? [exact] : state.pending.filter((id) => ref.length > 0 && id.startsWith(ref));
+    if (matches.length === 0) return "not-found";
+    if (matches.length > 1) return "ambiguous";
+    const id = matches[0]!;
+    state.pending = state.pending.filter((p) => p !== id);
+    const r = state.requests.find((x) => x.id === id);
+    if (r) r.status = "replied";
+    this.save(sessionId, state);
+    return "replied";
+  }
+
   lastEvent(sessionId: string): LastEvent | null {
     const l = this.state(sessionId).last;
     return l ? { ...l } : null;

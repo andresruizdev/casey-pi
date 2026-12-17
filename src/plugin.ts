@@ -52,6 +52,14 @@ interface MessageLike {
 const SHUTDOWN_FLUSH_MS = 1000;
 const CASEY_PREFIX = "[Casey]";
 const CHIP_REPLIED = "Casey replied";
+/** `[Casey]` as a whole word at the start: "[Casey]Code" is not the prefix. */
+const PREFIX_WORD = /^\[Casey\](?:\s|$)/;
+
+/** The `<id>` of `[Casey] (re: <id>) ...` (prefix optional), or null when the text names no request. */
+export function replyRef(text: string): string | null {
+  const m = /^(?:\[Casey\]\s*)?\(re:\s*([^)\s]+)\s*\)/.exec(text.trim());
+  return m ? m[1]! : null;
+}
 const TOAST_INTERVAL_MS = 10 * 60_000;
 
 export type SendMessage = (
@@ -97,6 +105,20 @@ export function createCasey(deps: CaseyDeps) {
   let lastToastAt = -Infinity;
 
   /** Widget `casey`: pending requests (max 6 lines), cleared when none are pending. */
+  /** Marks the request named by a reply; logs and returns false when the id is unknown or ambiguous. */
+  function markReply(sessionId: string, ref: string): boolean {
+    const result = seqs.respondRequest(sessionId, ref);
+    if (result === "replied") return true;
+    log.warn(result === "ambiguous" ? "reply id ambiguous" : "reply id not found", { re: ref });
+    return false;
+  }
+
+  function showReplied(ctx: CaseyContext, sessionId: string): void {
+    replied.add(sessionId);
+    setStatus(ctx, CHIP_REPLIED);
+    refreshWidget(ctx);
+  }
+
   function refreshWidget(ctx: CaseyContext): void {
     const id = ctx.sessionManager.getSessionId();
     setWidget(ctx, widgetLines(seqs.requests(id), seqs.pendingIds(id)));
@@ -414,10 +436,9 @@ export function createCasey(deps: CaseyDeps) {
         const sessionId = ctx.sessionManager.getSessionId();
         if (event.source === "rpc" && typeof event.text === "string" && event.text.startsWith(CASEY_PREFIX)) {
           lastCtx = ctx;
-          seqs.respondPending(sessionId);
-          replied.add(sessionId);
-          setStatus(ctx, CHIP_REPLIED);
-          refreshWidget(ctx);
+          const ref = replyRef(event.text);
+          if (ref === null) seqs.respondPending(sessionId);
+          if (ref === null || markReply(sessionId, ref)) showReplied(ctx, sessionId);
         } else if (replied.delete(sessionId)) {
           setStatus(ctx, pendingChip(seqs.pendingCount(sessionId)));
         }
@@ -432,10 +453,16 @@ export function createCasey(deps: CaseyDeps) {
       (args: string, ctx: CaseyContext, send: SendMessage): void => {
         const text = (args ?? "").trim();
         if (!text) return notify(ctx, "Usage: /casey-note <text>", "warning");
-        const content = text.startsWith(CASEY_PREFIX) ? text : `${CASEY_PREFIX} ${text}`;
+        const content = PREFIX_WORD.test(text) ? text : `${CASEY_PREFIX} ${text}`;
         const r = send({ customType: "casey.note", content, display: true }, { triggerTurn: false });
         if (r && typeof (r as Promise<unknown>).catch === "function") {
           (r as Promise<unknown>).catch((err: Error) => log.error("casey-note failed", { error: err.message }));
+        }
+        // Only a note that names a request answers it; plain notes leave pending requests alone.
+        const ref = replyRef(content);
+        if (active && ref !== null) {
+          const sessionId = ctx.sessionManager.getSessionId();
+          if (markReply(sessionId, ref)) showReplied(ctx, sessionId);
         }
       },
       undefined,
