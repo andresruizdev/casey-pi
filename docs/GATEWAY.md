@@ -30,6 +30,7 @@ Audience: the Grok Bot gateway and the Casey routine. Field-level details live i
 
 Consequences for the gateway:
 
+- Delivery is best effort, not guaranteed. The per-session outbox keeps at most `outbox.maxItems` events (default 200); beyond that the **oldest** are dropped and only logged on the host, so the gateway may see gaps in a session's `seq`. The outbox of a session that is never resumed is not re-sent (each session sends its own). On close casey-pi has at most 1 s to flush. After `retry.maxAttempts` (default 5) the user sees an error toast at most once per 10 minutes while retries continue.
 - Use `429`/`503` when it is temporarily unable to process (overloaded, database down). Never use `400`/`404` for a transient problem: the event is lost.
 - Do not redirect; redirects are not followed.
 - Respond within 5 s; do the triage after answering.
@@ -38,10 +39,10 @@ Consequences for the gateway:
 
 ### Ordering
 
-- `seq` increases per session (`session.piId`) and survives agent restarts. It can restart from 1 for a session whose casey-pi state file was removed (retention deletes state untouched for 30 days with an empty outbox) or was unreadable/corrupt. Within one session events are sent in order, but a retry after a gateway outage can deliver them late.
+- `seq` increases per session (`session.piId`) and survives agent restarts. It can restart from 1 for a session whose casey-pi state file was removed (retention deletes state untouched for 30 days with an empty outbox) or was unreadable/corrupt. Within one session delivery is strictly in order (FIFO): an event being retried blocks the newer events of its session until it is delivered or dropped. After a gateway outage the oldest events therefore arrive **first**, and the gateway may receive a stale `waiting` for a decision that was already made.
 - Different sessions are independent; there is no global order.
 - To know a session's current state, keep the newest event per `session.piId`. An event is newer when its `seq` is higher **or** its `ts` is later than the stored newest event; an older `seq` with an earlier `ts` arriving late updates history, not the current state. A lower `seq` with a later `ts` means a reset: adopt it as the new current state and baseline.
-- A `session.waiting` that was never attempted is **superseded** (removed) when a newer event of the same session is queued. A `waiting` that already had a failed attempt is **not** removed and can arrive late, after newer events. The gateway must **always** confirm that a `waiting` is the newest event of its session (see above) before alerting.
+- A `session.waiting` that was never attempted is **superseded** (removed) when a newer event of the same session is queued. A `waiting` that already had a failed attempt is **not** removed; it keeps blocking the newer events of its session and so arrives **before** them, possibly long after the fact. The gateway must **always** confirm that a `waiting` is the newest event of its session (see above) before alerting, and must also check its age: skip or downgrade a `waiting` whose `ts` is older than a few minutes, or wait a short settle delay (e.g. 30 s) for newer events of the session before alerting.
 
 ### Payload fields that matter for triage
 
@@ -53,13 +54,13 @@ Consequences for the gateway:
 | `host` | Machine name from the casey-pi config. |
 | `type` | See the table below. |
 | `session.piId` | Stable session id; `gs read/tail/send <piId>` accepts it. |
-| `session.title`, `session.cwd` | Human labels (title is redacted). `session.relayId` is always `null` in v0.1. |
+| `session.title`, `session.cwd` | Human labels. The title is redacted; `session.cwd` (and `request.context.cwd`) is a raw absolute path, **not** redacted, and can contain the OS username. Show only its last path component (the project folder name) in notifications. `session.relayId` is always `null` in v0.1. |
 | `session.file` | Local path of the session file. **Never show or forward it.** |
 | `state` | `working`, `idle`, `waiting` or `error`. |
 | `outcome` | `completed`, `aborted`, `error` or `null`. |
 | `prompt` | Only for `session.waiting`: `{ kind, title }`, no options. |
 | `request` | Only for `casey.request`: `{ id, text, context }`. |
-| `excerpt` | Up to 300 redacted characters: last assistant message, or the error for `session.error`. May be `null`. |
+| `excerpt` | Up to `excerpt.maxChars` characters (default 300, max 2000): last assistant message, or the error for `session.error`. Redacted unless the host sets `excerpt.redact: false`. May be `null`. |
 | `turns` | Turns in the session so far. |
 
 ### Event types
@@ -80,9 +81,19 @@ Consequences for the gateway:
 
 | Goal | Channel | Effect |
 |------|---------|--------|
-| Inform the user (answer a question, status, "done") | The message `/casey-note (re: <requestId>) <full answer text>` over the session RPC (`(re: ...)` only when it answers a `casey.request`) | A `casey.note` card in the chat. **No agent turn starts.** Send the real text, not a placeholder such as `Note`. |
+| Inform the user (answer a question, status, "done") | The message `/casey-note (re: <requestId>) <full answer text>` over the session RPC (`(re: ...)` only when it answers a `casey.request`); see "Sending a note" below | A `casey.note` card in the chat. **No agent turn starts.** Send the real text, not a placeholder such as `Note`. |
 | Make the session agent act | `gs send <piId> "<text>" --confirm --re <requestId>` | A `[Casey] (re: <requestId>) ...` user message; the agent runs a turn. |
 | Read before answering | `gs read <piId> [--last N]`, `gs read <piId> --last-text`, `gs tail <piId>` | Read-only. |
+
+#### Sending a note
+
+A note is exactly one raw RPC `prompt` command written to `gentle-shell-server rpc <piId>` (locally or over SSH), as one JSON line on stdin:
+
+```json
+{"type":"prompt","id":"<any unique id>","message":"/casey-note (re: <requestId>) <text>"}
+```
+
+The server answers with a `response` record carrying the same `id`. **Never send a note with `gs send`:** `gs send` prepends `[Casey] ` (`src/gs/write.ts`), so the text becomes a normal user message that starts an agent turn and, without a leading `(re: ...)`, marks every pending request of the session as replied. `gs send` is only for making the agent act.
 
 Rules:
 
@@ -120,7 +131,7 @@ Only what needs the user is live; the rest goes to the digest.
 | Event | Action | Notify the user now? |
 |-------|--------|----------------------|
 | `casey.request` | Handle it (see below). | It *is* the user talking; reply in the session. Notify outside only if the user asked for it. |
-| `session.waiting` | Check it is still the newest event of the session (see Ordering). If yes, alert with host, session title, `prompt.kind`, `prompt.title`. | **Yes**, once per waiting episode. |
+| `session.waiting` | Check it is still the newest event of the session and not stale (see Ordering: age of `ts`, or a short settle delay). If yes, alert with host, session title, `prompt.kind`, `prompt.title`. | **Yes**, once per waiting episode. |
 | `session.error` | Alert with host, session title and `excerpt`. Collapse repeated errors of the same session within 10 minutes into one alert. | **Yes** (collapsed). |
 | `session.settled` `completed` | Record for the digest. | No — unless the user asked to be told when this session finishes, or the previous event of the session was `waiting` or `error` (then send a short "back to normal" follow-up). |
 | `session.settled` `aborted` | Record for the digest. | No. |
@@ -137,7 +148,7 @@ Only what needs the user is live; the rest goes to the digest.
 ### Rules for both profiles
 
 - Respect a user-level "do not disturb" in Grok Bot on top of the machine `pause`; queue non-urgent alerts for the digest.
-- Never notify the same event `id` twice, and never alert for a `waiting` superseded by a newer event of its session.
+- Never notify the same event `id` twice, and never alert for a `waiting` superseded by a newer event of its session or older than the staleness limit (see Ordering).
 - Do not repeat excerpts in group or shared channels; they can still contain data the pattern redaction does not catch.
 
 ## Part 2b — How Grok Bot splits the work
