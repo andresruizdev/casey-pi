@@ -1,6 +1,6 @@
 # Gateway contract (F5)
 
-What the Grok Bot gateway and its agent (Casey) do with the events casey-pi sends. Part 1 is the contract casey-pi implements (v0.1.0, plus the reply fix in PR #14 where marked) and must be followed as written. Part 2 is the proposed notification profiles and triage for the Grok Bot side, and Part 2b how Grok Bot splits the work between its webhook routine and its parent agent. Part 3 lists the F5 work that is not built yet.
+What the Grok Bot gateway and its agent (Casey) do with the events casey-pi sends. Part 1 is the contract casey-pi implements (v0.1.1) and must be followed as written. Part 2 is the proposed notification profiles and triage for the Grok Bot side, and Part 2b how Grok Bot splits the work between its webhook routine and its parent agent. Part 3 lists the F5 work that is not built yet.
 
 Audience: the Grok Bot gateway and the Casey routine. Field-level details live in [README.md](../README.md) (Events, Payload, Webhook security, Delivery guarantees).
 
@@ -98,7 +98,7 @@ The server answers with a `response` record carrying the same `id`. **Never send
 Rules:
 
 - **Default to `/casey-note`.** Use `gs send` only when the user explicitly asked Casey to make the session do something. Under YOLO permissions a sent message can lead the agent to commit or push.
-- When answering a `casey.request`, always name it: `(re: <request.id>)` at the start of the note, or `--re <request.id>` with `gs send`. Only that request becomes `replied` (the full id or a unique prefix of a pending one). An id that matches no pending request, or more than one, marks nothing and is logged on the host as `reply id not found` / `reply id ambiguous`. *(Requires the fix in PR #14; v0.1.0 marks every pending request on a `[Casey]` RPC message and none on a note.)*
+- When answering a `casey.request`, always name it: `(re: <request.id>)` at the start of the note, or `--re <request.id>` with `gs send`. Only that request becomes `replied` (the full id, or a unique prefix of at least 8 characters of a pending one). An id that matches no pending request, or more than one, marks nothing and is logged on the host as `reply id not found` / `reply id ambiguous`. *(Since v0.1.1; v0.1.0 marks every pending request on a `[Casey]` RPC message and none on a note.)*
 - A note without `(re: ...)` leaves pending requests alone. A `[Casey]` RPC message without `(re: ...)` marks every pending request of the session.
 - Identify the bot after the prefix as `(Casey Code) ...`, or use no label. Never start a note or a `gs send` text with `[Casey Code]`: the plugin does not take it as the prefix and the message shows as `[Casey] [Casey Code] ...`.
 - Never answer approval prompts. `gs` cannot do it by design; do not look for another way.
