@@ -2,7 +2,7 @@
 
 **Casey for Grok Bot** — a pi / Gentle Shell extension that reports what your coding sessions are doing. When a session finishes, hits an error, or waits for your decision, the extension sends an HMAC-signed webhook POST to a gateway you configure, so a remote agent (Casey) can follow sessions running on a host.
 
-**Status:** v0.1.0 — session notifications (`settled`, `waiting`, `error`), `/casey` requests and notes, status chip and widget, machine-wide pause, and the `gs` CLI to list, read, follow and (with `--confirm`) write to sessions. See [CHANGELOG.md](./CHANGELOG.md).
+**Status:** v0.1.1 — session notifications (`settled`, `waiting`, `error`), `/casey` requests and notes, status chip and widget, machine-wide pause, and the `gs` CLI to list, read, follow and (with `--confirm`) write to sessions. See [CHANGELOG.md](./CHANGELOG.md).
 
 ## Requirements
 
@@ -19,10 +19,10 @@ pi -e ./casey-pi
 pi install ./casey-pi
 
 # Install a fixed release (recommended for daily use; needs git access to the repository)
-pi install git:github.com/andresruizdev/casey-pi@v0.1.0
+pi install git:github.com/andresruizdev/casey-pi@v0.1.1
 ```
 
-With Gentle Shell use `gentle-shell install <source>` instead of `pi install`; `gentle-shell list` shows what is installed and `gentle-shell remove <source>` uninstalls it. Installing a tag keeps your sessions on a fixed version while you work on a checkout.
+With Gentle Shell use `gentle-shell install <source>` instead of `pi install`; `gentle-shell list` shows what is installed and `gentle-shell remove <source>` uninstalls it. Installing a tag keeps your sessions on a fixed version while you work on a checkout. Day-to-day operation on a host (upgrades, rollback, troubleshooting) is in [docs/OPERATIONS.md](./docs/OPERATIONS.md); plans are in [ROADMAP.md](./ROADMAP.md).
 
 The extension is inert until a webhook URL and a shared secret are configured (see below). Problems are written to the local log, never surfaced as agent errors.
 
@@ -117,8 +117,10 @@ The extension never asks the agent to continue and never blocks a turn.
 ```
 
 - `/casey <text>` sends a signed `casey.request` event and runs no LLM turn. Its `request` field is `{ id, text, context }`: `text` is the request (redacted, up to 2000 characters) and `context` is `{ cwd, title, state, messages }` with the last 6 user/assistant messages, each redacted and cut to 300 characters (no thinking, tool calls, tool results, diffs or files). The status chip shows `Casey: 1 pending` and a notification shows `Sent to Casey (<short id>)`. If Casey is disabled or cannot send, it warns and stores nothing.
-- Casey answers inside the session with a message that starts with `[Casey]` (by convention `[Casey] (re: <requestId>) ...`, see `gs send`). When such a message arrives over RPC the pending requests are cleared and the chip shows `Casey replied` until your next message.
-- `/casey-note <text>` adds the `[Casey] ` prefix and posts a `casey.note` card with `triggerTurn: false`.
+- Casey answers inside the session with a message that starts with the whole word `[Casey]` (`[Casey]Code ...` is not a reply; by convention `[Casey] (re: <requestId>) ...`, see `gs send`). When such a message arrives over RPC the chip shows `Casey replied` until your next message. With `(re: <requestId>)` only that request becomes `replied` (the full id or a unique prefix of at least 8 characters of a pending one; labels such as `(Casey Code)` may precede it: `[Casey] (Casey Code) (re: <requestId>) ...`); without it every pending request does.
+- `/casey-note <text>` adds the `[Casey] ` prefix and posts a `casey.note` card with `triggerTurn: false`. `/casey-note (re: <requestId>) <text>` also marks that one request `replied`; a note without `(re: ...)` leaves pending requests alone.
+- A `(re: ...)` later in the text is not a reference. A `(re: ...)` that matches no pending request, names a prefix shorter than 8 characters, or matches more than one, marks nothing and writes `reply id not found` / `reply id ambiguous` to `casey.log`.
+- The prefix is recognized only as a whole word: `[Casey]Code ...` or `[Casey Code] ...` get `[Casey] ` added in front. Casey bots should identify themselves as `(Casey Code) ...` after the prefix, never as `[Casey Code]`.
 - **Deprecated Spanish aliases:** `/casey estado|lista|pausar|reanudar` and `/casey-nota` still work exactly like their English names so existing callers (such as a Grok Bot routine using `/casey-nota` over RPC) keep working. They are not offered in completions, every use writes a `deprecated alias used` line (with the alias name) to `casey.log`, and they will be removed in a later version; `/casey-nota` still shows in the slash menu as "Deprecated alias of /casey-note". Notes already stored as `casey.nota` keep rendering.
 - A subcommand is recognized only when it is the whole argument: `/casey status of the build?` is a request, not `status`. In the terminal, `/casey ` completes the four keywords.
 - **Pause** is a machine-wide "do not disturb": `/casey pause` creates `<agentDir>/casey/paused`, and while it exists no session sends `session.*` events (they are skipped, not queued). `/casey <text>` requests still go out. `/casey resume` from any session removes it.
@@ -209,6 +211,8 @@ export function accept(key, headers, rawBody) {
   return true;
 }
 ```
+
+What the gateway should do with each event type (status codes, ordering, triage) is in [docs/GATEWAY.md](./docs/GATEWAY.md).
 
 `src/sign.ts` exports `verify(key, headers, body)`, which does the signature and age checks (and `parseSignature(header)`). `scripts/receiver.ts` is a small reference receiver.
 

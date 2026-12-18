@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SeqStore } from "../src/state.ts";
+import { REPLY_PREFIX_MIN, SeqStore } from "../src/state.ts";
 
 const made: string[] = [];
 const tmp = (): string => {
@@ -47,6 +47,29 @@ test("S5: setRequestStatus and respondPending move only the right requests", () 
   s.respondPending("s");
   assert.deepEqual(new SeqStore(dir).requests("s").map((r) => r.status), ["replied", "replied", "replied"]);
   assert.equal(s.pendingCount("s"), 0);
+});
+
+test("R4: respondRequest marks one request by full id or unique prefix (>= 8 chars); unknown, short or ambiguous marks nothing", () => {
+  const dir = tmp();
+  const s = new SeqStore(dir);
+  for (const id of ["abcdef12-1", "abcdef12-2", "cdef5678-3", "ab"]) {
+    s.addRequest("s", { ...rec(0), id });
+    s.addPending("s", id);
+  }
+  assert.equal(REPLY_PREFIX_MIN, 8);
+  assert.equal(s.respondRequest("s", "abcdef12"), "ambiguous");
+  assert.equal(s.respondRequest("s", "zzzzzzzz"), "not-found");
+  assert.equal(s.respondRequest("s", "cdef567"), "not-found", "7-char prefix is too short");
+  assert.equal(s.pendingCount("s"), 4);
+  assert.deepEqual(s.requests("s").map((r) => r.status), ["sent", "sent", "sent", "sent"]);
+  assert.equal(s.respondRequest("s", "abcdef12-"), "ambiguous");
+  assert.equal(s.respondRequest("s", "abcdef12-2"), "replied");
+  assert.equal(s.respondRequest("s", "cdef5678"), "replied");
+  assert.equal(s.respondRequest("s", "ab"), "replied", "an exact id matches at any length");
+  const again = new SeqStore(dir);
+  assert.deepEqual(again.requests("s").map((r) => r.status), ["sent", "replied", "replied", "replied"]);
+  assert.deepEqual(again.pendingIds("s"), ["abcdef12-1"]);
+  assert.equal(s.respondRequest("s", "abcdef12"), "replied", "a replied request no longer competes for a prefix");
 });
 
 test("S5: last event status only changes when seq matches; corrupt requests are ignored", () => {

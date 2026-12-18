@@ -76,6 +76,9 @@ function count(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
+/** Shortest id prefix that can name a request in a reply (the short id shown by `/casey list`). */
+export const REPLY_PREFIX_MIN = 8;
+
 export class SeqStore {
   private readonly dir: string;
   private cache = new Map<string, SessionState>();
@@ -192,6 +195,25 @@ export class SeqStore {
     for (const r of state.requests) if (state.pending.includes(r.id)) r.status = "replied";
     state.pending = [];
     this.save(sessionId, state);
+  }
+
+  /**
+   * A reply names one request (`(re: <id>)`): the pending request whose id equals `ref` or is the
+   * only one starting with it (prefixes need at least REPLY_PREFIX_MIN characters) becomes `replied`.
+   * Unknown, too short or ambiguous references change nothing.
+   */
+  respondRequest(sessionId: string, ref: string): "replied" | "not-found" | "ambiguous" {
+    const state = this.state(sessionId);
+    const exact = state.pending.find((id) => id === ref);
+    const matches = exact ? [exact] : state.pending.filter((id) => ref.length >= REPLY_PREFIX_MIN && id.startsWith(ref));
+    if (matches.length === 0) return "not-found";
+    if (matches.length > 1) return "ambiguous";
+    const id = matches[0]!;
+    state.pending = state.pending.filter((p) => p !== id);
+    const r = state.requests.find((x) => x.id === id);
+    if (r) r.status = "replied";
+    this.save(sessionId, state);
+    return "replied";
   }
 
   lastEvent(sessionId: string): LastEvent | null {
