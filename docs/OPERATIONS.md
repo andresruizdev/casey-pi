@@ -7,8 +7,8 @@ How casey-pi is installed and run day to day on the host that runs Gentle Shell 
 Every Gentle Shell session loads casey-pi from a **fixed release tag**, not from a working checkout:
 
 ```sh
-gentle-shell install git:github.com/andresruizdev/casey-pi@v0.1.0
-gentle-shell list          # shows git:github.com/andresruizdev/casey-pi@v0.1.0
+gentle-shell install git:github.com/andresruizdev/casey-pi@v0.1.1
+gentle-shell list          # shows git:github.com/andresruizdev/casey-pi@v0.1.1
 ```
 
 - Gentle Shell clones the tag into `<agentDir>/git/github.com/andresruizdev/casey-pi` (with the default isolated home, `agentDir` is `~/.gentle-shell/agent`). No `npm install` is needed: there are no runtime dependencies, and the optional `@earendil-works/pi-tui` comes from pi itself.
@@ -33,13 +33,13 @@ None of these files belong in the repository. A relative `secretFile` is resolve
 
 ```sh
 # upgrade to a new release
-gentle-shell remove git:github.com/andresruizdev/casey-pi@v0.1.0
-gentle-shell install git:github.com/andresruizdev/casey-pi@v0.2.0
+gentle-shell remove git:github.com/andresruizdev/casey-pi@v0.1.1
+gentle-shell install git:github.com/andresruizdev/casey-pi@v0.1.2
 
 # roll back: the same two commands with the versions swapped
 
 # remove completely (config, log and state stay on disk)
-gentle-shell remove git:github.com/andresruizdev/casey-pi@v0.1.0
+gentle-shell remove git:github.com/andresruizdev/casey-pi@v0.1.1
 ```
 
 After an upgrade, open a new session and check that `casey.log` shows one `loaded` line and, after the first turn, `event delivered`:
@@ -60,10 +60,10 @@ The checkout (for example `~/code/casey-pi`) is only for development; live sessi
 
 ```sh
 # one-off session with the checkout, after temporarily removing the tag
-gentle-shell remove git:github.com/andresruizdev/casey-pi@v0.1.0
+gentle-shell remove git:github.com/andresruizdev/casey-pi@v0.1.1
 gentle-shell -- -e ~/code/casey-pi/extensions/casey.ts
 # ...test...
-gentle-shell install git:github.com/andresruizdev/casey-pi@v0.1.0
+gentle-shell install git:github.com/andresruizdev/casey-pi@v0.1.1
 ```
 
 Most checks do not need a live session: `npm run check` (typecheck + unit tests) and `npm run e2e` (real pi with a mock model provider and a local HTTPS receiver) run entirely in temporary directories. Use separate git worktrees for parallel work so the main checkout stays on `develop`.

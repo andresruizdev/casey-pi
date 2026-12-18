@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+### Added
+
+- `docs/GATEWAY.md`: the gateway contract for the Grok Bot side (signature, status codes, ordering and `seq` resets, delivery limits, how Casey answers), notification profiles, and the F5 work still open.
+
 ### Fixed
 
 - A reply with `(re: <requestId>)` marks only that request `replied` (full id, or a unique prefix of at least 8 characters); an unknown, too short or ambiguous id marks nothing and is logged. Without `(re: ...)` a `[Casey]` RPC reply still marks every pending request.
@@ -30,4 +36,6 @@ First release: phases F1–F4 of the plan.
 
 - Spanish command names `/casey estado|lista|pausar|reanudar` and `/casey-nota` (use the English names). Each use is logged as `deprecated alias used` in `casey.log`; they will be removed in a later version.
 
+[Unreleased]: https://github.com/andresruizdev/casey-pi/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/andresruizdev/casey-pi/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/andresruizdev/casey-pi/releases/tag/v0.1.0

@@ -1,6 +1,6 @@
 {
   "name": "casey-pi",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Casey for Grok Bot: pi / Gentle Shell extension that notifies a Grok Bot gateway about session events through signed webhooks.",
   "license": "MIT",
   "author": "Andrés Ruiz",
